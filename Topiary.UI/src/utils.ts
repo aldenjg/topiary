@@ -1,6 +1,7 @@
-// Utility functions for formatting and WebView2 bridge
+// Utility functions for formatting, categorization, and the WebView2 bridge
+import type { ExtStat, FromWebMessage, ToWebMessage } from './types';
 
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, decimals?: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let size = bytes;
   let unitIndex = 0;
@@ -10,7 +11,8 @@ export function formatBytes(bytes: number): string {
     unitIndex++;
   }
 
-  return `${size.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+  const digits = unitIndex === 0 ? 0 : decimals ?? (size >= 100 ? 0 : 1);
+  return `${size.toFixed(digits)} ${units[unitIndex]}`;
 }
 
 export function formatNumber(num: number): string {
@@ -27,8 +29,96 @@ export function cn(...classes: (string | undefined | null | false)[]): string {
   return classes.filter(Boolean).join(' ');
 }
 
-// WebView2 bridge functions
-import type { FromWebMessage, ToWebMessage } from './types';
+// ---------------------------------------------------------------------------
+// Storage categories — iPhone-storage-style breakdown derived from extensions.
+// Colors are the validated categorical palette in fixed slot order; "Other"
+// is a neutral, never a hue.
+// ---------------------------------------------------------------------------
+
+export interface Category {
+  id: string;
+  label: string;
+  color: string; // CSS custom property reference
+}
+
+export const CATEGORIES: Category[] = [
+  { id: 'apps', label: 'Apps & System', color: 'var(--color-cat-apps)' },
+  { id: 'video', label: 'Video', color: 'var(--color-cat-video)' },
+  { id: 'photos', label: 'Photos', color: 'var(--color-cat-photos)' },
+  { id: 'audio', label: 'Audio', color: 'var(--color-cat-audio)' },
+  { id: 'docs', label: 'Documents', color: 'var(--color-cat-docs)' },
+  { id: 'code', label: 'Code & Dev', color: 'var(--color-cat-code)' },
+  { id: 'archives', label: 'Archives', color: 'var(--color-cat-archives)' },
+  { id: 'other', label: 'Other', color: 'var(--color-cat-other)' },
+];
+
+const EXTENSION_CATEGORY: Record<string, string> = {};
+
+function register(id: string, extensions: string[]) {
+  for (const extension of extensions) EXTENSION_CATEGORY[extension] = id;
+}
+
+register('apps', ['.exe', '.dll', '.msi', '.msp', '.msu', '.sys', '.drv', '.ocx', '.cpl', '.mui', '.winmd', '.efi', '.appx', '.msix', '.cat']);
+register('video', ['.mp4', '.mkv', '.avi', '.mov', '.wmv', '.webm', '.m2ts', '.mts', '.mpg', '.mpeg', '.flv', '.ts']);
+register('photos', ['.jpg', '.jpeg', '.png', '.gif', '.heic', '.webp', '.bmp', '.tif', '.tiff', '.svg', '.ico', '.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.psd', '.ai']);
+register('audio', ['.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.wma', '.mid', '.aif', '.aiff']);
+register('docs', ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.txt', '.md', '.rtf', '.csv', '.odt', '.ods', '.epub', '.one', '.msg', '.eml']);
+register('code', ['.js', '.mjs', '.cjs', '.ts', '.jsx', '.tsx', '.map', '.json', '.cs', '.java', '.class', '.py', '.pyc', '.c', '.cpp', '.h', '.hpp', '.css', '.scss', '.html', '.xml', '.yml', '.yaml', '.toml', '.pdb', '.obj', '.lib', '.a', '.o', '.nupkg', '.jar', '.go', '.rs', '.rb', '.php', '.sql', '.sh', '.ps1', '.psm1', '.bat', '.cmd', '.vsix', '.wasm', '.node']);
+register('archives', ['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.zst', '.iso', '.vhd', '.vhdx', '.img', '.wim', '.esd', '.cab', '.bak', '.dmg', '.pak', '.pack', '.idx']);
+
+export function categorize(extension: string): string {
+  return EXTENSION_CATEGORY[extension.toLowerCase()] ?? 'other';
+}
+
+export interface CategorySlice extends Category {
+  bytes: number;
+  fileCount: number;
+}
+
+/**
+ * Folds extension stats into category slices, sorted by size. Bytes not covered
+ * by the reported extensions (the engine sends the top 50) fall into "Other".
+ */
+export function buildCategorySlices(byExtension: ExtStat[], bytesTotal: number): CategorySlice[] {
+  const totals = new Map<string, { bytes: number; fileCount: number }>();
+  let covered = 0;
+
+  for (const ext of byExtension) {
+    const id = categorize(ext.extension);
+    const entry = totals.get(id) ?? { bytes: 0, fileCount: 0 };
+    entry.bytes += ext.bytes;
+    entry.fileCount += ext.fileCount;
+    totals.set(id, entry);
+    covered += ext.bytes;
+  }
+
+  const uncovered = Math.max(0, bytesTotal - covered);
+  if (uncovered > 0) {
+    const other = totals.get('other') ?? { bytes: 0, fileCount: 0 };
+    other.bytes += uncovered;
+    totals.set('other', other);
+  }
+
+  return CATEGORIES
+    .map((category) => ({ ...category, ...(totals.get(category.id) ?? { bytes: 0, fileCount: 0 }) }))
+    .filter((slice) => slice.bytes > 0)
+    .sort((a, b) => (a.id === 'other' ? 1 : b.id === 'other' ? -1 : b.bytes - a.bytes));
+}
+
+/** "C:\Users\Alden\AppData" -> "AppData" (drive roots stay as-is) */
+export function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return index >= 0 && index < trimmed.length - 1 ? trimmed.slice(index + 1) : path;
+}
+
+export function isDriveRoot(path: string): boolean {
+  return /^[A-Za-z]:[\\/]?$/.test(path.trim());
+}
+
+// ---------------------------------------------------------------------------
+// WebView2 bridge
+// ---------------------------------------------------------------------------
 
 declare global {
   interface Window {
@@ -39,6 +129,10 @@ declare global {
       };
     };
   }
+}
+
+export function hasBridge(): boolean {
+  return Boolean(window.chrome?.webview);
 }
 
 export function postMessage(message: FromWebMessage): void {

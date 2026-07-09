@@ -25,8 +25,6 @@ pnpm-debug.log*
 *.swo
 .DS_Store
 Thumbs.db
-
-# AI assistant local files (intentionally not published)
 .claude/
 CLAUDE.md
 

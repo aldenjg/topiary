@@ -5,6 +5,7 @@ export type FromWebMessage =
   | { type: "CancelScan" }
   | { type: "OpenPath"; path: string }
   | { type: "DrillDown"; path: string }
+  | { type: "GetDrives" }
   | { type: "GenerateAIInsights" };
 
 export type ToWebMessage =
@@ -13,6 +14,7 @@ export type ToWebMessage =
   | { type: "ScanBatch"; topFolders: FolderStat[]; byExtension: ExtStat[]; timestamp: string }
   | { type: "ScanComplete"; elapsedMs: number }
   | { type: "ScanError"; message: string }
+  | { type: "Drives"; drives: DriveInfo[] }
   | { type: "AIInsights"; insights: AIInsight[] };
 
 export interface FolderStat {
@@ -27,6 +29,14 @@ export interface ExtStat {
   fileCount: number;
 }
 
+export interface DriveInfo {
+  root: string;
+  label: string;
+  totalBytes: number;
+  freeBytes: number;
+  format: string;
+}
+
 export interface AIInsight {
   title: string;
   description: string;
@@ -37,8 +47,10 @@ export interface AIInsight {
 
 export interface ScanState {
   isScanning: boolean;
+  hasResults: boolean;
   currentPath: string;
   scanEngine: string;
+  drives: DriveInfo[];
   progress: {
     filesScanned: number;
     dirsScanned: number;

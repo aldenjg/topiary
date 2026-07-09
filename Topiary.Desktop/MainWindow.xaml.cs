@@ -167,10 +167,23 @@ public partial class MainWindow : Window
             case DrillDownMessage drill:
                 // TODO: Implement drill-down functionality
                 break;
+            case GetDrivesMessage:
+                await SendDrives();
+                break;
             case GenerateAIInsightsMessage:
                 await GenerateAIInsights();
                 break;
         }
+    }
+
+    private async Task SendDrives()
+    {
+        var drives = DriveInfo.GetDrives()
+            .Where(d => d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable)
+            .Select(d => new DriveDto(d.Name, d.VolumeLabel, d.TotalSize, d.TotalFreeSpace, d.DriveFormat))
+            .ToArray();
+
+        await PostWebMessage(new DrivesMessage(drives));
     }
 
     private async Task StartScan(string path, string[] excludes)
@@ -385,13 +398,12 @@ public partial class MainWindow : Window
     {
         var json = JsonSerializer.Serialize(message, _jsonOptions);
 
-        if (WebView.CoreWebView2 != null)
+        // WebView is a WPF control with thread affinity — it must only be touched on
+        // the dispatcher thread. This method is also called from timer threads.
+        await Dispatcher.InvokeAsync(() =>
         {
-            await Dispatcher.InvokeAsync(() =>
-            {
-                WebView.CoreWebView2.PostWebMessageAsJson(json);
-            });
-        }
+            WebView.CoreWebView2?.PostWebMessageAsJson(json);
+        });
     }
 
     protected override void OnClosed(EventArgs e)

@@ -8,6 +8,7 @@ namespace Topiary.Desktop;
 [JsonDerivedType(typeof(CancelScanMessage), "CancelScan")]
 [JsonDerivedType(typeof(OpenPathMessage), "OpenPath")]
 [JsonDerivedType(typeof(DrillDownMessage), "DrillDown")]
+[JsonDerivedType(typeof(GetDrivesMessage), "GetDrives")]
 [JsonDerivedType(typeof(GenerateAIInsightsMessage), "GenerateAIInsights")]
 public abstract record FromWebMessage;
 
@@ -15,6 +16,7 @@ public sealed record StartScanMessage(string path, string[] excludes) : FromWebM
 public sealed record CancelScanMessage : FromWebMessage;
 public sealed record OpenPathMessage(string path) : FromWebMessage;
 public sealed record DrillDownMessage(string path) : FromWebMessage;
+public sealed record GetDrivesMessage : FromWebMessage;
 public sealed record GenerateAIInsightsMessage : FromWebMessage;
 
 // Messages from C# to Web
@@ -24,6 +26,7 @@ public sealed record GenerateAIInsightsMessage : FromWebMessage;
 [JsonDerivedType(typeof(ScanBatchMessage), "ScanBatch")]
 [JsonDerivedType(typeof(ScanCompleteMessage), "ScanComplete")]
 [JsonDerivedType(typeof(ScanErrorMessage), "ScanError")]
+[JsonDerivedType(typeof(DrivesMessage), "Drives")]
 [JsonDerivedType(typeof(AIInsightsMessage), "AIInsights")]
 public abstract record ToWebMessage;
 
@@ -32,9 +35,11 @@ public sealed record ScanProgressMessage(long filesScanned, long dirsScanned, lo
 public sealed record ScanBatchMessage(FolderStatDto[] topFolders, ExtStatDto[] byExtension, string timestamp) : ToWebMessage;
 public sealed record ScanCompleteMessage(long elapsedMs) : ToWebMessage;
 public sealed record ScanErrorMessage(string message) : ToWebMessage;
+public sealed record DrivesMessage(DriveDto[] drives) : ToWebMessage;
 public sealed record AIInsightsMessage(AIInsightDto[] insights) : ToWebMessage;
 
 // DTOs for serialization
+public sealed record DriveDto(string Root, string Label, long TotalBytes, long FreeBytes, string Format);
 public sealed record FolderStatDto(string Path, long Bytes, long FileCount);
 public sealed record ExtStatDto(string Extension, long Bytes, long FileCount);
 public sealed record AIInsightDto(string Title, string Description, string Category, double PotentialSavingsGB, string Priority);

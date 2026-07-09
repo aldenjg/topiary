@@ -1,45 +1,78 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
 
-@layer base {
-  :root {
-    background: 222.2 84% 4.9%;
-    foreground: 210 40% 98%;
-    card: 222.2 84% 4.9%;
-    card-foreground: 210 40% 98%;
-    popover: 222.2 84% 4.9%;
-    popover-foreground: 210 40% 98%;
-    primary: 210 40% 98%;
-    primary-foreground: 222.2 84% 4.9%;
-    secondary: 217.2 32.6% 17.5%;
-    secondary-foreground: 210 40% 98%;
-    muted: 217.2 32.6% 17.5%;
-    muted-foreground: 215 20.2% 65.1%;
-    accent: 217.2 32.6% 17.5%;
-    accent-foreground: 210 40% 98%;
-    destructive: 0 62.8% 30.6%;
-    destructive-foreground: 210 40% 98%;
-    border: 217.2 32.6% 17.5%;
-    input: 217.2 32.6% 17.5%;
-    ring: 212.7 26.8% 83.9%;
-    chart-1: 220 70% 50%;
-    chart-2: 160 60% 45%;
-    chart-3: 30 80% 55%;
-    chart-4: 280 65% 60%;
-    chart-5: 340 75% 55%;
-  }
+/*
+ * Topiary design tokens — dark-first desktop app.
+ * Chart colors follow the validated categorical palette (fixed slot order,
+ * dark-surface steps); chrome/ink tokens mirror the same system.
+ */
+@theme {
+  --color-plane: #0d0d0d;          /* page background */
+  --color-surface: #1a1a19;        /* card surface */
+  --color-raised: #232322;         /* hover / inset surface */
+  --color-ink: #ffffff;
+  --color-ink-secondary: #c3c2b7;
+  --color-ink-muted: #898781;
+  --color-hairline: #2c2c2a;
+  --color-baseline: #383835;
+
+  --color-accent: #3987e5;
+  --color-good: #0ca30c;
+  --color-critical: #d03b3b;
+
+  /* Category slots (validated dark categorical palette, fixed order) */
+  --color-cat-apps: #3987e5;
+  --color-cat-video: #199e70;
+  --color-cat-photos: #c98500;
+  --color-cat-audio: #008300;
+  --color-cat-docs: #9085e9;
+  --color-cat-code: #e66767;
+  --color-cat-archives: #d55181;
+  --color-cat-other: #55544f;
+  --color-cat-free: #262624;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-@layer base {
-  * {
-    border-color: hsl(217.2 32.6% 17.5%);
-  }
-  body {
-    background-color: hsl(222.2 84% 4.9%);
-    color: hsl(210 40% 98%);
-    margin: 0;
-    min-height: 100vh;
-    font-family: system-ui, sans-serif;
-  }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--color-plane);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+
+/* Subtle scrollbars that match the dark chrome */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-baseline) transparent;
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-raised) 25%,
+    var(--color-baseline) 50%,
+    var(--color-raised) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-rise {
+  animation: rise 0.35s ease-out both;
 }
