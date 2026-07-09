@@ -13,6 +13,7 @@ export function Dashboard() {
   const {
     isScanning,
     currentPath,
+    scanEngine,
     progress,
     topFolders,
     byExtension,
@@ -90,7 +91,14 @@ export function Dashboard() {
           {isScanning && (
             <div className="space-y-2">
               <div className="flex justify-between items-center">
-                <span className="text-sm text-muted-foreground">Scanning...</span>
+                <span className="text-sm text-muted-foreground">
+                  Scanning...
+                  {scanEngine && (
+                    <span className="ml-2 px-2 py-0.5 text-xs rounded-full bg-primary/10 text-primary">
+                      {scanEngine}
+                    </span>
+                  )}
+                </span>
                 <span className="text-sm text-muted-foreground">
                   {formatNumber(progress.filesScanned)} files ({formatNumber(Math.round(progress.filesPerSec))}/sec)
                 </span>

@@ -18,6 +18,7 @@ export const useStore = create<AppStore>((set) => ({
   // Initial state
   isScanning: false,
   currentPath: '',
+  scanEngine: '',
   progress: {
     filesScanned: 0,
     dirsScanned: 0,
@@ -77,7 +78,7 @@ export const useStore = create<AppStore>((set) => ({
   handleMessage: (message: ToWebMessage) => {
     switch (message.type) {
       case 'ScanStarted':
-        set({ isScanning: true, currentPath: message.path, error: null });
+        set({ isScanning: true, currentPath: message.path, scanEngine: message.engine, error: null });
         break;
 
       case 'ScanProgress':

@@ -27,7 +27,7 @@ public sealed record GenerateAIInsightsMessage : FromWebMessage;
 [JsonDerivedType(typeof(AIInsightsMessage), "AIInsights")]
 public abstract record ToWebMessage;
 
-public sealed record ScanStartedMessage(string path) : ToWebMessage;
+public sealed record ScanStartedMessage(string path, string engine) : ToWebMessage;
 public sealed record ScanProgressMessage(long filesScanned, long dirsScanned, long bytesTotal, double filesPerSec) : ToWebMessage;
 public sealed record ScanBatchMessage(FolderStatDto[] topFolders, ExtStatDto[] byExtension, string timestamp) : ToWebMessage;
 public sealed record ScanCompleteMessage(long elapsedMs) : ToWebMessage;

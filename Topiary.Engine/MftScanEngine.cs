@@ -1,0 +1,690 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+namespace Topiary.Engine;
+
+/// <summary>
+/// Scans by reading the NTFS Master File Table directly from the raw volume
+/// (the WizTree technique): one sequential read of $MFT describes every file
+/// on the volume, avoiding a FindFirstFile round-trip per directory.
+///
+/// Requires administrator rights and an NTFS volume — callers should check
+/// <see cref="IsSupported"/> and fall back to <see cref="Win32WalkerEngine"/>.
+/// </summary>
+public sealed class MftScanEngine : IScanEngine
+{
+    private const int RootRecordNumber = 5;          // "." — the volume root directory
+    private const int FirstUserRecordNumber = 16;    // records 0-15 are NTFS metafiles
+    private const ulong FrnMask = 0xFFFFFFFFFFFF;    // low 48 bits of a file reference
+
+    private readonly TimeSpan _batchInterval;
+
+    public MftScanEngine(TimeSpan batchInterval = default)
+    {
+        _batchInterval = batchInterval == default ? TimeSpan.FromMilliseconds(100) : batchInterval;
+    }
+
+    /// <summary>True when the path's volume is NTFS and we can open it raw (needs admin).</summary>
+    public static bool IsSupported(string rootPath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(rootPath))
+                return false;
+
+            var pathRoot = Path.GetPathRoot(Path.GetFullPath(rootPath));
+            if (pathRoot is null || pathRoot.Length < 2 || pathRoot[1] != ':')
+                return false; // UNC/relative paths have no raw volume to read
+
+            var drive = new DriveInfo(pathRoot);
+            if (!drive.IsReady || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            using var volume = OpenVolume(pathRoot[0]);
+            return !volume.IsInvalid && TryGetVolumeData(volume, out _);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async IAsyncEnumerable<ScanBatch> ScanAsync(ScanRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.RootPath))
+            throw new ArgumentException("Scan root path must not be empty.", nameof(request));
+        if (!Directory.Exists(request.RootPath))
+            throw new DirectoryNotFoundException($"Scan root not found: '{request.RootPath}'");
+
+        // All parsing runs on a worker thread; batches stream back through a channel
+        // so the consumer (typically the UI thread) is never blocked by volume I/O.
+        var channel = Channel.CreateUnbounded<ScanBatch>();
+        var worker = Task.Run(() =>
+        {
+            try
+            {
+                ScanCore(request, channel.Writer, ct);
+                channel.Writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                channel.Writer.TryComplete(ex);
+            }
+        }, CancellationToken.None);
+
+        await foreach (var batch in channel.Reader.ReadAllAsync(ct))
+            yield return batch;
+
+        await worker;
+    }
+
+    private void ScanCore(ScanRequest request, ChannelWriter<ScanBatch> writer, CancellationToken ct)
+    {
+        var rootPath = Path.GetFullPath(request.RootPath);
+        if (rootPath.Length > 3 && (rootPath.EndsWith('\\') || rootPath.EndsWith('/')))
+            rootPath = rootPath.TrimEnd('\\', '/');
+        if (rootPath.Length < 2 || rootPath[1] != ':')
+            throw new NotSupportedException("MFT scanning requires a local drive path (e.g. C:\\).");
+
+        using var volume = OpenVolume(rootPath[0]);
+        if (volume.IsInvalid)
+            throw new UnauthorizedAccessException(
+                $"Cannot open volume \\\\.\\{rootPath[0]}: — administrator rights are required for MFT scanning.");
+
+        if (!TryGetVolumeData(volume, out var vol))
+            throw new IOException("Failed to query NTFS volume data (FSCTL_GET_NTFS_VOLUME_DATA).");
+
+        var mftRuns = ReadMftRunList(volume, vol);
+        var recordCount = (int)Math.Min(int.MaxValue, vol.MftValidDataLength / vol.RecordSize);
+        var records = new MftRecords(recordCount);
+
+        ParseAllRecords(volume, vol, mftRuns, records, writer, ct);
+        ct.ThrowIfCancellationRequested();
+
+        var final = Aggregate(records, rootPath, request.Excludes, ct);
+        writer.TryWrite(final);
+    }
+
+    // ---------------------------------------------------------------------
+    // Phase 1: locate and stream the raw $MFT
+    // ---------------------------------------------------------------------
+
+    private static List<(long Lcn, long Clusters)> ReadMftRunList(SafeFileHandle volume, VolumeData vol)
+    {
+        // Record 0 describes $MFT itself; its unnamed $DATA run-list tells us
+        // where the table lives on disk (it may be fragmented into extents).
+        var readLen = Math.Max(vol.BytesPerCluster, vol.RecordSize);
+        var buffer = new byte[readLen];
+        if (RandomAccess.Read(volume, buffer, vol.MftStartLcn * vol.BytesPerCluster) < vol.RecordSize)
+            throw new IOException("Could not read the first MFT record.");
+
+        var record = buffer.AsSpan(0, vol.RecordSize);
+        if (BitConverter.ToUInt32(record) != 0x454C4946 /* "FILE" */ || !ApplyFixups(record))
+            throw new IOException("MFT record 0 is corrupt or not an NTFS FILE record.");
+
+        int offset = BitConverter.ToUInt16(record.Slice(0x14));
+        int bytesInUse = Math.Min((int)BitConverter.ToUInt32(record.Slice(0x18)), record.Length);
+
+        while (offset + 16 <= bytesInUse)
+        {
+            var type = BitConverter.ToUInt32(record.Slice(offset));
+            if (type == 0xFFFFFFFF)
+                break;
+            var attrLen = (int)BitConverter.ToUInt32(record.Slice(offset + 4));
+            if (attrLen < 16 || offset + attrLen > bytesInUse)
+                break;
+
+            var nonResident = record[offset + 8];
+            var nameLength = record[offset + 9];
+            if (type == 0x80 && nameLength == 0 && nonResident == 1) // unnamed $DATA
+            {
+                int runOffset = BitConverter.ToUInt16(record.Slice(offset + 0x20));
+                var runs = ParseRunList(record, offset + runOffset, offset + attrLen);
+                if (runs.Count == 0)
+                    throw new IOException("The $MFT data attribute has no run list.");
+                return runs;
+            }
+
+            offset += attrLen;
+        }
+
+        throw new IOException("Could not find the $MFT data attribute.");
+    }
+
+    private void ParseAllRecords(
+        SafeFileHandle volume,
+        VolumeData vol,
+        List<(long Lcn, long Clusters)> runs,
+        MftRecords records,
+        ChannelWriter<ScanBatch> writer,
+        CancellationToken ct)
+    {
+        var recordSize = vol.RecordSize;
+        var buffer = new byte[4 * 1024 * 1024 / recordSize * recordSize];
+        var carry = new byte[recordSize];
+        var carryLen = 0;
+        var recordIndex = 0;
+        long remaining = (long)records.Count * recordSize;
+        var progressClock = Stopwatch.StartNew();
+
+        foreach (var (lcn, clusters) in runs)
+        {
+            if (remaining <= 0)
+                break;
+
+            var runBytes = clusters * vol.BytesPerCluster;
+            if (lcn < 0)
+            {
+                // Sparse run — $MFT is never sparse in practice; treat as empty records.
+                var skipped = Math.Min(runBytes, remaining);
+                recordIndex += (int)(skipped / recordSize);
+                remaining -= skipped;
+                carryLen = 0;
+                continue;
+            }
+
+            long consumed = 0;
+            while (consumed < runBytes && remaining > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var toRead = (int)Math.Min(buffer.Length, runBytes - consumed);
+                var read = RandomAccess.Read(volume, buffer.AsSpan(0, toRead), lcn * vol.BytesPerCluster + consumed);
+                if (read <= 0)
+                    throw new IOException("Unexpected end of volume while reading the MFT.");
+                consumed += read;
+
+                var pos = 0;
+                if (carryLen > 0)
+                {
+                    // A record straddled the previous chunk boundary (possible when
+                    // cluster size < record size and an extent ends mid-record).
+                    var need = Math.Min(recordSize - carryLen, read);
+                    Buffer.BlockCopy(buffer, 0, carry, carryLen, need);
+                    carryLen += need;
+                    pos = need;
+                    if (carryLen == recordSize && remaining > 0)
+                    {
+                        if (recordIndex < records.Count)
+                            ParseRecord(carry, recordIndex, records);
+                        recordIndex++;
+                        remaining -= recordSize;
+                        carryLen = 0;
+                    }
+                }
+
+                while (remaining > 0 && pos + recordSize <= read)
+                {
+                    if (recordIndex < records.Count)
+                        ParseRecord(buffer.AsSpan(pos, recordSize), recordIndex, records);
+                    recordIndex++;
+                    remaining -= recordSize;
+                    pos += recordSize;
+                }
+
+                if (pos < read && remaining > 0)
+                {
+                    carryLen = read - pos;
+                    Buffer.BlockCopy(buffer, pos, carry, 0, carryLen);
+                }
+
+                if (progressClock.Elapsed >= _batchInterval)
+                {
+                    // Raw parse-time progress; folder/extension detail arrives with the final batch.
+                    writer.TryWrite(new ScanBatch(
+                        records.ParsedFiles, records.ParsedDirs, records.ParsedBytes,
+                        DateTimeOffset.UtcNow,
+                        Array.Empty<FolderStat>(), Array.Empty<ExtStat>()));
+                    progressClock.Restart();
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Phase 2: record parsing (byte-level, unit-tested)
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Applies the NTFS update sequence (fixup) array: the last two bytes of each
+    /// sector-sized stride hold a sequence number and must be restored from the USA.
+    /// Returns false if the record is torn/corrupt.
+    /// </summary>
+    internal static bool ApplyFixups(Span<byte> record)
+    {
+        int usaOffset = BitConverter.ToUInt16(record.Slice(4));
+        int usaCount = BitConverter.ToUInt16(record.Slice(6));
+        if (usaCount <= 1)
+            return true;
+        if (usaOffset + usaCount * 2 > record.Length || record.Length % (usaCount - 1) != 0)
+            return false;
+
+        var stride = record.Length / (usaCount - 1);
+        var usn0 = record[usaOffset];
+        var usn1 = record[usaOffset + 1];
+
+        for (var i = 1; i < usaCount; i++)
+        {
+            var end = stride * i - 2;
+            if (record[end] != usn0 || record[end + 1] != usn1)
+                return false;
+            record[end] = record[usaOffset + i * 2];
+            record[end + 1] = record[usaOffset + i * 2 + 1];
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Decodes an NTFS run list: each run header nibble-encodes the byte widths of a
+    /// cluster count and a signed delta from the previous run's LCN. A zero offset
+    /// width denotes a sparse run (returned with Lcn = -1).
+    /// </summary>
+    internal static List<(long Lcn, long Clusters)> ParseRunList(ReadOnlySpan<byte> data, int offset, int end)
+    {
+        var runs = new List<(long, long)>();
+        long lcn = 0;
+        end = Math.Min(end, data.Length);
+
+        while (offset < end)
+        {
+            var header = data[offset++];
+            if (header == 0)
+                break;
+            var lengthSize = header & 0xF;
+            var offsetSize = header >> 4;
+            if (lengthSize == 0 || offset + lengthSize + offsetSize > end)
+                break;
+
+            long clusters = 0;
+            for (var i = 0; i < lengthSize; i++)
+                clusters |= (long)data[offset + i] << (8 * i);
+            offset += lengthSize;
+
+            if (offsetSize == 0)
+            {
+                runs.Add((-1, clusters)); // sparse
+                continue;
+            }
+
+            long delta = 0;
+            for (var i = 0; i < offsetSize; i++)
+                delta |= (long)data[offset + i] << (8 * i);
+            if ((data[offset + offsetSize - 1] & 0x80) != 0)
+                delta |= -1L << (8 * offsetSize); // sign-extend
+            offset += offsetSize;
+
+            lcn += delta;
+            runs.Add((lcn, clusters));
+        }
+
+        return runs;
+    }
+
+    internal static void ParseRecord(Span<byte> record, int recordIndex, MftRecords records)
+    {
+        if (record.Length < 0x30 || BitConverter.ToUInt32(record) != 0x454C4946 /* "FILE" */)
+            return;
+        if (!ApplyFixups(record))
+            return;
+
+        var flags = BitConverter.ToUInt16(record.Slice(0x16));
+        if ((flags & 0x1) == 0)
+            return; // not in use
+        var isDirectory = (flags & 0x2) != 0;
+        var baseRecord = (long)(BitConverter.ToUInt64(record.Slice(0x20)) & FrnMask);
+
+        int offset = BitConverter.ToUInt16(record.Slice(0x14));
+        var bytesInUse = Math.Min((int)BitConverter.ToUInt32(record.Slice(0x18)), record.Length);
+
+        string? bestName = null;
+        var bestNamespace = byte.MaxValue;
+        var parentFrn = 0L;
+        long dataSize = -1;
+
+        while (offset + 16 <= bytesInUse)
+        {
+            var type = BitConverter.ToUInt32(record.Slice(offset));
+            if (type == 0xFFFFFFFF)
+                break;
+            var attrLen = (int)BitConverter.ToUInt32(record.Slice(offset + 4));
+            if (attrLen < 16 || offset + attrLen > bytesInUse)
+                break;
+
+            var nonResident = record[offset + 8];
+            var nameLength = record[offset + 9];
+
+            if (type == 0x30 && nonResident == 0) // $FILE_NAME
+            {
+                int valueOffset = BitConverter.ToUInt16(record.Slice(offset + 0x14));
+                var v = offset + valueOffset;
+                if (v + 0x42 <= record.Length)
+                {
+                    var fileNameLength = record[v + 0x40];
+                    var ns = record[v + 0x41];
+                    // Prefer Win32/POSIX names; use the 8.3 DOS name only if nothing else exists.
+                    var rank = ns == 2 ? (byte)200 : ns;
+                    if (rank < bestNamespace && v + 0x42 + fileNameLength * 2 <= record.Length)
+                    {
+                        bestNamespace = rank;
+                        bestName = Encoding.Unicode.GetString(record.Slice(v + 0x42, fileNameLength * 2));
+                        parentFrn = (long)(BitConverter.ToUInt64(record.Slice(v)) & FrnMask);
+                    }
+                }
+            }
+            else if (type == 0x80 && nameLength == 0) // unnamed $DATA (the file's main stream)
+            {
+                if (nonResident == 0)
+                {
+                    dataSize = BitConverter.ToUInt32(record.Slice(offset + 0x10));
+                }
+                else if (BitConverter.ToUInt64(record.Slice(offset + 0x10)) == 0) // LowestVcn == 0 carries the total size
+                {
+                    dataSize = (long)BitConverter.ToUInt64(record.Slice(offset + 0x30));
+                }
+            }
+
+            offset += attrLen;
+        }
+
+        if (baseRecord != 0)
+        {
+            // Extension record: attributes overflowed the base record. Only the size matters
+            // here (a large fragmented file's $DATA can live in an extension record).
+            if (dataSize >= 0 && baseRecord < records.Count)
+                records.Size[baseRecord] = dataSize;
+            return;
+        }
+
+        records.Flags[recordIndex] = (byte)(MftRecords.InUse | (isDirectory ? MftRecords.Directory : 0));
+        records.Parent[recordIndex] = (int)parentFrn;
+        records.Name[recordIndex] = bestName;
+        if (dataSize >= 0)
+            records.Size[recordIndex] = dataSize;
+
+        if (isDirectory)
+        {
+            records.ParsedDirs++;
+        }
+        else
+        {
+            records.ParsedFiles++;
+            if (dataSize > 0)
+                records.ParsedBytes += dataSize;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Phase 3: in-memory aggregation
+    // ---------------------------------------------------------------------
+
+    private static ScanBatch Aggregate(MftRecords records, string rootPath, IReadOnlyList<string> excludes, CancellationToken ct)
+    {
+        var count = records.Count;
+        var driveRoot = rootPath.Substring(0, 3); // "C:\"
+        var rootFrn = ResolveRootFrn(records, rootPath, driveRoot);
+
+        var excludeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "WinSxS", "Package Cache", ".git", "node_modules", "$Recycle.Bin", "System Volume Information",
+        };
+        foreach (var exclude in excludes)
+        {
+            if (!string.IsNullOrWhiteSpace(exclude))
+                excludeNames.Add(exclude.Trim());
+        }
+
+        const byte Unknown = 0, Included = 1, Excluded = 2;
+        var status = new byte[count];
+        for (var i = 0; i < Math.Min(FirstUserRecordNumber, count); i++)
+            status[i] = Excluded; // NTFS metafiles ($MFT, $LogFile, $Extend, ...)
+        status[rootFrn] = Included;
+
+        var chain = new List<int>(64);
+        byte Resolve(int index)
+        {
+            chain.Clear();
+            byte result = Excluded;
+            var current = index;
+            for (var guard = 0; guard < 4096; guard++)
+            {
+                if ((uint)current >= (uint)count)
+                    break;
+                if (status[current] != Unknown)
+                {
+                    result = status[current];
+                    break;
+                }
+                if ((records.Flags[current] & MftRecords.InUse) == 0)
+                    break;
+                var name = records.Name[current];
+                if (name is null || excludeNames.Contains(name))
+                    break;
+                chain.Add(current);
+                var parent = records.Parent[current];
+                if (parent == current)
+                    break; // orphaned self-reference (the real root, record 5, is pre-seeded)
+                current = parent;
+            }
+            foreach (var c in chain)
+                status[c] = result;
+            return result;
+        }
+
+        var dirBytes = new long[count];
+        var dirFiles = new long[count];
+        var extensionStats = new Dictionary<string, (long Bytes, long Files)>();
+        long totalFiles = 0, totalDirs = 0, totalBytes = 0;
+
+        for (var i = 0; i < count; i++)
+        {
+            if ((i & 0xFFFF) == 0)
+                ct.ThrowIfCancellationRequested();
+
+            var flags = records.Flags[i];
+            if ((flags & MftRecords.InUse) == 0)
+                continue;
+
+            if ((flags & MftRecords.Directory) != 0)
+            {
+                if (i != rootFrn && Resolve(i) == Included)
+                    totalDirs++;
+                continue;
+            }
+
+            var name = records.Name[i];
+            if (name is null)
+                continue;
+            var parent = records.Parent[i];
+            if (parent == RootRecordNumber && name.Length > 0 && name[0] == '$')
+                continue; // NTFS metafiles that live in the root ($Bitmap, $Secure, ...)
+            if (Resolve(parent) != Included)
+                continue;
+
+            var size = records.Size[i];
+            totalFiles++;
+            totalBytes += size;
+
+            var extension = Path.GetExtension(name).ToLowerInvariant();
+            if (extension.Length == 0)
+                extension = "<no extension>";
+            extensionStats[extension] = extensionStats.TryGetValue(extension, out var e)
+                ? (e.Bytes + size, e.Files + 1)
+                : (size, 1);
+
+            // Recursive folder totals: credit every ancestor up to the scan root.
+            var current = parent;
+            for (var guard = 0; guard < 4096 && (uint)current < (uint)count; guard++)
+            {
+                dirBytes[current] += size;
+                dirFiles[current]++;
+                if (current == rootFrn)
+                    break;
+                var next = records.Parent[current];
+                if (next == current)
+                    break;
+                current = next;
+            }
+        }
+
+        var pathCache = new Dictionary<int, string>();
+        string BuildPath(int index)
+        {
+            if (index == RootRecordNumber)
+                return driveRoot.TrimEnd('\\');
+            if (pathCache.TryGetValue(index, out var cached))
+                return cached;
+            var parent = records.Parent[index];
+            var path = (uint)parent < (uint)count && parent != index
+                ? BuildPath(parent) + "\\" + records.Name[index]
+                : driveRoot.TrimEnd('\\') + "\\" + records.Name[index];
+            pathCache[index] = path;
+            return path;
+        }
+
+        var topFolders = Enumerable.Range(0, count)
+            .Where(i => i != rootFrn && dirBytes[i] > 0 && status[i] == Included)
+            .OrderByDescending(i => dirBytes[i])
+            .Take(100)
+            .Select(i => new FolderStat(BuildPath(i), dirBytes[i], dirFiles[i]))
+            .ToList();
+
+        var topExtensions = extensionStats
+            .OrderByDescending(kvp => kvp.Value.Bytes)
+            .Take(50)
+            .Select(kvp => new ExtStat(kvp.Key, kvp.Value.Bytes, kvp.Value.Files))
+            .ToList();
+
+        return new ScanBatch(totalFiles, totalDirs, totalBytes, DateTimeOffset.UtcNow, topFolders, topExtensions);
+    }
+
+    private static int ResolveRootFrn(MftRecords records, string rootPath, string driveRoot)
+    {
+        if (string.Equals(rootPath, driveRoot, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(rootPath + "\\", driveRoot, StringComparison.OrdinalIgnoreCase))
+            return RootRecordNumber;
+
+        var segments = rootPath.Substring(driveRoot.Length).Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var lastSegment = segments[^1];
+
+        for (var i = FirstUserRecordNumber; i < records.Count; i++)
+        {
+            if ((records.Flags[i] & (MftRecords.InUse | MftRecords.Directory)) != (MftRecords.InUse | MftRecords.Directory))
+                continue;
+            if (!string.Equals(records.Name[i], lastSegment, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // Candidate: verify the full ancestor chain spells out the requested path.
+            var current = i;
+            var matched = true;
+            for (var s = segments.Length - 1; s >= 0; s--)
+            {
+                if ((uint)current >= (uint)records.Count ||
+                    !string.Equals(records.Name[current], segments[s], StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = false;
+                    break;
+                }
+                current = records.Parent[current];
+            }
+            if (matched && current == RootRecordNumber)
+                return i;
+        }
+
+        throw new DirectoryNotFoundException($"Could not locate '{rootPath}' in the MFT.");
+    }
+
+    // ---------------------------------------------------------------------
+    // Raw volume access
+    // ---------------------------------------------------------------------
+
+    internal sealed class MftRecords
+    {
+        public const byte InUse = 0x1;
+        public const byte Directory = 0x2;
+
+        public readonly int Count;
+        public readonly long[] Size;
+        public readonly int[] Parent;
+        public readonly string?[] Name;
+        public readonly byte[] Flags;
+
+        // Raw counters for parse-time progress reporting
+        public long ParsedFiles;
+        public long ParsedDirs;
+        public long ParsedBytes;
+
+        public MftRecords(int count)
+        {
+            Count = count;
+            Size = new long[count];
+            Parent = new int[count];
+            Name = new string?[count];
+            Flags = new byte[count];
+        }
+    }
+
+    private readonly record struct VolumeData(int BytesPerCluster, int RecordSize, long MftValidDataLength, long MftStartLcn);
+
+    private static SafeFileHandle OpenVolume(char driveLetter)
+    {
+        return CreateFile(
+            $@"\\.\{char.ToUpperInvariant(driveLetter)}:",
+            0x80000000, // GENERIC_READ
+            0x3,        // FILE_SHARE_READ | FILE_SHARE_WRITE
+            IntPtr.Zero,
+            3,          // OPEN_EXISTING
+            0,
+            IntPtr.Zero);
+    }
+
+    private static bool TryGetVolumeData(SafeFileHandle volume, out VolumeData data)
+    {
+        const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
+        var buffer = new byte[96];
+        if (!DeviceIoControl(volume, FSCTL_GET_NTFS_VOLUME_DATA, IntPtr.Zero, 0, buffer, buffer.Length, out var returned, IntPtr.Zero)
+            || returned < buffer.Length)
+        {
+            data = default;
+            return false;
+        }
+
+        data = new VolumeData(
+            BytesPerCluster: BitConverter.ToInt32(buffer, 44),
+            RecordSize: BitConverter.ToInt32(buffer, 48),
+            MftValidDataLength: BitConverter.ToInt64(buffer, 56),
+            MftStartLcn: BitConverter.ToInt64(buffer, 64));
+        return data.BytesPerCluster > 0 && data.RecordSize > 0 && data.MftValidDataLength > 0;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice,
+        uint dwIoControlCode,
+        IntPtr lpInBuffer,
+        int nInBufferSize,
+        byte[] lpOutBuffer,
+        int nOutBufferSize,
+        out int lpBytesReturned,
+        IntPtr lpOverlapped);
+}

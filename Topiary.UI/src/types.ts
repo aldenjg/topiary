@@ -8,7 +8,7 @@ export type FromWebMessage =
   | { type: "GenerateAIInsights" };
 
 export type ToWebMessage =
-  | { type: "ScanStarted"; path: string }
+  | { type: "ScanStarted"; path: string; engine: string }
   | { type: "ScanProgress"; filesScanned: number; dirsScanned: number; bytesTotal: number; filesPerSec: number }
   | { type: "ScanBatch"; topFolders: FolderStat[]; byExtension: ExtStat[]; timestamp: string }
   | { type: "ScanComplete"; elapsedMs: number }
@@ -38,6 +38,7 @@ export interface AIInsight {
 export interface ScanState {
   isScanning: boolean;
   currentPath: string;
+  scanEngine: string;
   progress: {
     filesScanned: number;
     dirsScanned: number;

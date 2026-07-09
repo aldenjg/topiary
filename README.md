@@ -6,7 +6,8 @@ Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win3
 
 ## 🚀 Key Features
 
-- **⚡ Lightning-Fast Scanning**: Win32 FindFirstFileEx with FIND_FIRST_EX_LARGE_FETCH for optimal performance (500GB-1TB in <30 seconds)
+- **🚀 MFT Fast Scan**: Reads the NTFS Master File Table directly (the WizTree technique) — entire drives in seconds when running as administrator
+- **⚡ Win32 Fallback Scanning**: FindFirstFileEx with FIND_FIRST_EX_LARGE_FETCH parallel walking for non-NTFS volumes or non-elevated runs
 - **🎨 Modern UI**: React + TypeScript + Tailwind CSS + shadcn/ui components with beautiful gradients and animations
 - **🔗 Hybrid Architecture**: WebView2 bridge enabling seamless C# ↔ JavaScript communication
 - **🤖 AI-Powered Insights**: OpenAI API integration for intelligent cleanup recommendations and storage optimization
@@ -32,7 +33,8 @@ Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win3
 
 #### **Topiary.Engine** (C#/.NET 8 Class Library)
 - `IScanEngine` interface for pluggable scanning backends
-- `Win32WalkerEngine` with FindFirstFileEx + FIND_FIRST_EX_LARGE_FETCH
+- `MftScanEngine` reads the raw NTFS Master File Table (requires admin; auto-selected when available)
+- `Win32WalkerEngine` with FindFirstFileEx + FIND_FIRST_EX_LARGE_FETCH as the universal fallback
 - Parallel breadth-first search using System.Threading.Channels
 - Batched results emitted every 50-100ms or 10k items
 - Thread-safe aggregation with bounded memory usage
@@ -95,15 +97,17 @@ dotnet run
 
 ## 📊 Performance Benchmarks
 
-| Metric | Traditional .NET | **Topiary Win32Walker** |
-|--------|------------------|-------------------------|
-| **C:\\ Scan (500GB, 2M files)** | 45-90s | **8-15s** |
-| **Memory Usage** | 200-500MB | **50-150MB** |
-| **UI Responsiveness** | Occasional freezes | **Smooth 60fps** |
-| **Progress Updates** | 1-2 Hz | **10+ Hz** |
-| **Cancellation** | 5-10s delay | **Instant** |
+| Metric | Traditional .NET | **Win32 Walker** | **MFT Fast Scan** |
+|--------|------------------|------------------|-------------------|
+| **C:\\ Scan (~400GB, 1.6M files)** | 5-10 min | **~60-90s** | **seconds** |
+| **Kernel calls** | 1+ per file | 1 per directory | **~1 per 4MB of MFT** |
+| **Requires admin** | No | No | Yes (auto-fallback if not) |
+| **Volume support** | Any | Any | NTFS only |
+| **Cancellation** | 5-10s delay | **Instant** | **Instant** |
 
-*Benchmarks on Intel i7-10700K, NVMe SSD, Windows 11*
+The engine is selected automatically per scan: MFT when the volume is NTFS and the
+process is elevated, Win32 walker otherwise. The active engine is shown in the UI
+while scanning.
 
 ## 🧪 Testing
 
@@ -184,16 +188,15 @@ var engine = new Win32WalkerEngine(
 
 ## 🚧 Known Limitations
 
-- **Windows Only**: Win32 FindFirstFileEx requires Windows
-- **NTFS Optimized**: Best performance on NTFS volumes
+- **Windows Only**: raw NTFS access and Win32 FindFirstFileEx require Windows
+- **MFT scan needs admin**: the app requests elevation (`highestAvailable`); without it, scans use the slower Win32 walker
 - **WebView2 Dependency**: Requires WebView2 runtime (bundled with Windows 11)
-- **Memory Scaling**: Large scans (>5M files) may require 8GB+ RAM
+- **Memory Scaling**: MFT scans hold per-record metadata in memory (~100-300MB for multi-million-file volumes)
 
 ## 🔮 Future Enhancements
 
 - **Explorer Drill-Down**: Virtual directory tree with on-demand loading
 - **Export Functionality**: Save results to CSV/JSON/PDF formats
-- **MFT Scanner**: Direct NTFS Master File Table parsing for 10x speed improvement
 - **Inno Setup Installer**: One-click deployment with WebView2 runtime
 - **Multi-Drive Scanning**: Parallel scanning of multiple volumes
 - **Cloud Integration**: Export large files to cloud storage services

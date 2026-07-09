@@ -9,7 +9,8 @@ namespace Topiary.Desktop;
 
 public partial class MainWindow : Window
 {
-    private readonly IScanEngine _scanEngine;
+    private readonly IScanEngine _walkerEngine;
+    private readonly IScanEngine _mftEngine;
     private readonly OpenAIService _openAIService;
     private CancellationTokenSource? _scanCancellation;
     private readonly Timer _progressTimer;
@@ -29,7 +30,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _scanEngine = new Win32WalkerEngine();
+        _walkerEngine = new Win32WalkerEngine();
+        _mftEngine = new MftScanEngine();
         _openAIService = new OpenAIService();
         _progressTimer = new Timer(UpdateProgress, null, Timeout.Infinite, Timeout.Infinite);
 
@@ -188,60 +190,21 @@ public partial class MainWindow : Window
         var cancellation = new CancellationTokenSource();
         _scanCancellation = cancellation;
 
-        lock (_statsLock)
-        {
-            _lastFilesScanned = 0;
-            _lastDirsScanned = 0;
-            _lastBytesTotal = 0;
-            _scanStartTime = DateTime.UtcNow;
-        }
-
-        await PostWebMessage(new ScanStartedMessage(path));
-
-        var request = new ScanRequest(path, excludes);
-        var stopwatch = Stopwatch.StartNew();
-
-        _progressTimer.Change(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+        var useMft = MftScanEngine.IsSupported(path);
 
         try
         {
-            await foreach (var batch in _scanEngine.ScanAsync(request, cancellation.Token))
+            try
             {
-                lock (_statsLock)
-                {
-                    _lastFilesScanned = batch.FilesScanned;
-                    _lastDirsScanned = batch.DirsScanned;
-                    _lastBytesTotal = batch.BytesTotal;
-                }
-
-                // Store results for AI analysis
-                lock (_scanResultsLock)
-                {
-                    _currentTopFolders = batch.TopFolders.ToList();
-                    _currentByExtension = batch.ByExtensionTopN.ToList();
-                    _currentProgress = new ScanProgress(batch.FilesScanned, batch.DirsScanned, batch.BytesTotal);
-                }
-
-                var topFolders = batch.TopFolders.Select(f => new FolderStatDto(f.Path, f.Bytes, f.FileCount)).ToArray();
-                var byExtension = batch.ByExtensionTopN.Select(e => new ExtStatDto(e.Extension, e.Bytes, e.FileCount)).ToArray();
-
-                await PostWebMessage(new ScanBatchMessage(topFolders, byExtension, batch.Timestamp.ToString("O")));
+                await RunScan(useMft ? _mftEngine : _walkerEngine, path, excludes, useMft, cancellation.Token);
             }
-
-            stopwatch.Stop();
-
-            // Send exact final numbers before completing, so the summary matches the last batch.
-            long files, dirs, bytes;
-            double elapsedSec;
-            lock (_statsLock)
+            catch (Exception ex) when (useMft && ex is not OperationCanceledException)
             {
-                files = _lastFilesScanned;
-                dirs = _lastDirsScanned;
-                bytes = _lastBytesTotal;
-                elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
+                // Raw MFT access failed (volume state changed, unexpected layout, ...).
+                // The directory walker needs no privileges, so retry with it.
+                Debug.WriteLine($"MFT scan failed, falling back to Win32 walker: {ex}");
+                await RunScan(_walkerEngine, path, excludes, useMft: false, cancellation.Token);
             }
-            await PostWebMessage(new ScanProgressMessage(files, dirs, bytes, elapsedSec > 0 ? files / elapsedSec : 0));
-            await PostWebMessage(new ScanCompleteMessage(stopwatch.ElapsedMilliseconds));
         }
         catch (OperationCanceledException)
         {
@@ -265,6 +228,62 @@ public partial class MainWindow : Window
             }
             cancellation.Dispose();
         }
+    }
+
+    private async Task RunScan(IScanEngine engine, string path, string[] excludes, bool useMft, CancellationToken ct)
+    {
+        lock (_statsLock)
+        {
+            _lastFilesScanned = 0;
+            _lastDirsScanned = 0;
+            _lastBytesTotal = 0;
+            _scanStartTime = DateTime.UtcNow;
+        }
+
+        await PostWebMessage(new ScanStartedMessage(path, useMft ? "MFT fast scan" : "Win32 walker"));
+
+        var request = new ScanRequest(path, excludes);
+        var stopwatch = Stopwatch.StartNew();
+
+        _progressTimer.Change(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+
+        await foreach (var batch in engine.ScanAsync(request, ct))
+        {
+            lock (_statsLock)
+            {
+                _lastFilesScanned = batch.FilesScanned;
+                _lastDirsScanned = batch.DirsScanned;
+                _lastBytesTotal = batch.BytesTotal;
+            }
+
+            // Store results for AI analysis
+            lock (_scanResultsLock)
+            {
+                _currentTopFolders = batch.TopFolders.ToList();
+                _currentByExtension = batch.ByExtensionTopN.ToList();
+                _currentProgress = new ScanProgress(batch.FilesScanned, batch.DirsScanned, batch.BytesTotal);
+            }
+
+            var topFolders = batch.TopFolders.Select(f => new FolderStatDto(f.Path, f.Bytes, f.FileCount)).ToArray();
+            var byExtension = batch.ByExtensionTopN.Select(e => new ExtStatDto(e.Extension, e.Bytes, e.FileCount)).ToArray();
+
+            await PostWebMessage(new ScanBatchMessage(topFolders, byExtension, batch.Timestamp.ToString("O")));
+        }
+
+        stopwatch.Stop();
+
+        // Send exact final numbers before completing, so the summary matches the last batch.
+        long files, dirs, bytes;
+        double elapsedSec;
+        lock (_statsLock)
+        {
+            files = _lastFilesScanned;
+            dirs = _lastDirsScanned;
+            bytes = _lastBytesTotal;
+            elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
+        }
+        await PostWebMessage(new ScanProgressMessage(files, dirs, bytes, elapsedSec > 0 ? files / elapsedSec : 0));
+        await PostWebMessage(new ScanCompleteMessage(stopwatch.ElapsedMilliseconds));
     }
 
     private void CancelScan()
