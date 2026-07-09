@@ -109,6 +109,7 @@ export const useStore = create<AppStore>((set) => ({
         set({
           isScanning: false,
           error: message.message,
+          isLoadingAIInsights: false,
         });
         break;
 

@@ -17,7 +17,7 @@ public partial class MainWindow : Window
     private long _lastFilesScanned;
     private long _lastDirsScanned;
     private long _lastBytesTotal;
-    private DateTime _lastStatsUpdate = DateTime.UtcNow;
+    private DateTime _scanStartTime = DateTime.UtcNow;
     private readonly JsonSerializerOptions _jsonOptions;
     
     // Store scan results for AI analysis
@@ -135,7 +135,9 @@ public partial class MainWindow : Window
     {
         try
         {
-            var messageJson = e.TryGetWebMessageAsString();
+            // The UI posts JSON objects; WebMessageAsJson handles both objects and strings.
+            // (TryGetWebMessageAsString throws ArgumentException for non-string messages.)
+            var messageJson = e.WebMessageAsJson;
             if (string.IsNullOrEmpty(messageJson)) return;
 
             var message = JsonSerializer.Deserialize<FromWebMessage>(messageJson, _jsonOptions);
@@ -171,9 +173,28 @@ public partial class MainWindow : Window
 
     private async Task StartScan(string path, string[] excludes)
     {
+        path = (path ?? string.Empty).Trim().Trim('"');
+        if (path.Length == 2 && path[1] == ':')
+            path += "\\"; // "C:" refers to the drive's current directory; the user means the root
+
+        if (!Directory.Exists(path))
+        {
+            await PostWebMessage(new ScanErrorMessage($"Path not found or not accessible: {path}"));
+            return;
+        }
+
         CancelScan(); // Cancel any existing scan
 
-        _scanCancellation = new CancellationTokenSource();
+        var cancellation = new CancellationTokenSource();
+        _scanCancellation = cancellation;
+
+        lock (_statsLock)
+        {
+            _lastFilesScanned = 0;
+            _lastDirsScanned = 0;
+            _lastBytesTotal = 0;
+            _scanStartTime = DateTime.UtcNow;
+        }
 
         await PostWebMessage(new ScanStartedMessage(path));
 
@@ -184,14 +205,13 @@ public partial class MainWindow : Window
 
         try
         {
-            await foreach (var batch in _scanEngine.ScanAsync(request, _scanCancellation.Token))
+            await foreach (var batch in _scanEngine.ScanAsync(request, cancellation.Token))
             {
                 lock (_statsLock)
                 {
                     _lastFilesScanned = batch.FilesScanned;
                     _lastDirsScanned = batch.DirsScanned;
                     _lastBytesTotal = batch.BytesTotal;
-                    _lastStatsUpdate = DateTime.UtcNow;
                 }
 
                 // Store results for AI analysis
@@ -209,11 +229,27 @@ public partial class MainWindow : Window
             }
 
             stopwatch.Stop();
+
+            // Send exact final numbers before completing, so the summary matches the last batch.
+            long files, dirs, bytes;
+            double elapsedSec;
+            lock (_statsLock)
+            {
+                files = _lastFilesScanned;
+                dirs = _lastDirsScanned;
+                bytes = _lastBytesTotal;
+                elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
+            }
+            await PostWebMessage(new ScanProgressMessage(files, dirs, bytes, elapsedSec > 0 ? files / elapsedSec : 0));
             await PostWebMessage(new ScanCompleteMessage(stopwatch.ElapsedMilliseconds));
         }
         catch (OperationCanceledException)
         {
             // Scan was cancelled, no need to report error
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            await PostWebMessage(new ScanErrorMessage(ex.Message));
         }
         catch (Exception ex)
         {
@@ -221,15 +257,25 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            // Only tear down if a newer scan hasn't already taken over the timer.
+            if (ReferenceEquals(_scanCancellation, cancellation))
+            {
+                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                _scanCancellation = null;
+            }
+            cancellation.Dispose();
         }
     }
 
     private void CancelScan()
     {
-        _scanCancellation?.Cancel();
-        _scanCancellation?.Dispose();
+        var cancellation = _scanCancellation;
         _scanCancellation = null;
+        if (cancellation is not null)
+        {
+            try { cancellation.Cancel(); }
+            catch (ObjectDisposedException) { /* scan already finished */ }
+        }
         _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -252,14 +298,18 @@ public partial class MainWindow : Window
 
     private void UpdateProgress(object? state)
     {
+        long files, dirs, bytes;
+        double elapsedSec;
         lock (_statsLock)
         {
-            var now = DateTime.UtcNow;
-            var elapsed = (now - _lastStatsUpdate).TotalSeconds;
-            var filesPerSec = elapsed > 0 ? _lastFilesScanned / elapsed : 0;
-
-            _ = PostWebMessage(new ScanProgressMessage(_lastFilesScanned, _lastDirsScanned, _lastBytesTotal, filesPerSec));
+            files = _lastFilesScanned;
+            dirs = _lastDirsScanned;
+            bytes = _lastBytesTotal;
+            elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
         }
+
+        var filesPerSec = elapsedSec > 0.2 ? files / elapsedSec : 0;
+        _ = PostWebMessage(new ScanProgressMessage(files, dirs, bytes, filesPerSec));
     }
 
     private async Task GenerateAIInsights()

@@ -25,43 +25,51 @@ public sealed class Win32WalkerEngine : IScanEngine
 
     public async IAsyncEnumerable<ScanBatch> ScanAsync(ScanRequest request, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var excludePatterns = CreateExcludePatterns(request.Excludes);
+        if (string.IsNullOrWhiteSpace(request.RootPath))
+            throw new ArgumentException("Scan root path must not be empty.", nameof(request));
+        if (!Directory.Exists(request.RootPath))
+            throw new DirectoryNotFoundException($"Scan root not found: '{request.RootPath}'");
+
+        // Normalize the root so ancestor propagation can compare paths by string.
+        // Keep the trailing separator only for drive roots ("C:\").
+        var rootPath = Path.GetFullPath(request.RootPath);
+        if (rootPath.Length > 3 && (rootPath.EndsWith('\\') || rootPath.EndsWith('/')))
+            rootPath = rootPath.TrimEnd('\\', '/');
+
+        var excludeNames = CreateExcludeNames(request.Excludes);
         var stats = new ScanStats();
-        var folderStats = new ConcurrentDictionary<string, FolderEntry>();
+        var folderStats = new ConcurrentDictionary<string, FolderEntry>(StringComparer.OrdinalIgnoreCase);
         var extensionStats = new ConcurrentDictionary<string, ExtensionEntry>();
 
-        var directoryChannel = Channel.CreateUnbounded<string>();
-        var writer = directoryChannel.Writer;
-        var reader = directoryChannel.Reader;
+        var channel = Channel.CreateUnbounded<string>();
+        var work = new WorkTracker(channel.Writer);
 
-        // Start processing with root directory
-        await writer.WriteAsync(request.RootPath, ct);
+        // Seed with the root; the writer completes when the pending count returns to zero.
+        work.Enqueue(rootPath);
+
+        var concurrency = request.MaxDegreeOfParallelism > 0 ? request.MaxDegreeOfParallelism : _maxConcurrency;
+        var tasks = new List<Task>(concurrency);
+        for (int i = 0; i < concurrency; i++)
+        {
+            tasks.Add(ProcessDirectoriesAsync(channel.Reader, work, rootPath, stats, folderStats, extensionStats, excludeNames, ct));
+        }
 
         var lastBatchTime = DateTimeOffset.UtcNow;
         var lastItemCount = 0L;
 
-        // Producer tasks
-        var tasks = new List<Task>();
-        for (int i = 0; i < _maxConcurrency; i++)
-        {
-            tasks.Add(ProcessDirectoriesAsync(reader, writer, stats, folderStats, extensionStats, excludePatterns, ct));
-        }
-
-        // Monitor and emit batches
         var allTasksCompleted = false;
         while (!ct.IsCancellationRequested && !allTasksCompleted)
         {
             var now = DateTimeOffset.UtcNow;
-            var currentItemCount = stats.FilesScanned + stats.DirsScanned;
+            var currentItemCount = Interlocked.Read(ref stats.FilesScanned) + Interlocked.Read(ref stats.DirsScanned);
 
             if (now - lastBatchTime >= _batchInterval || currentItemCount - lastItemCount >= _batchSize)
             {
-                yield return CreateBatch(stats, folderStats, extensionStats, now);
+                yield return CreateBatch(stats, folderStats, extensionStats, rootPath, now);
                 lastBatchTime = now;
                 lastItemCount = currentItemCount;
             }
 
-            // Check if all tasks are completed
             allTasksCompleted = tasks.All(t => t.IsCompleted);
 
             if (!allTasksCompleted)
@@ -70,55 +78,52 @@ public sealed class Win32WalkerEngine : IScanEngine
             }
         }
 
-        // Wait for all tasks to complete
+        // Propagate worker failures (including cancellation).
         await Task.WhenAll(tasks);
+        ct.ThrowIfCancellationRequested();
 
-        // Final batch
-        yield return CreateBatch(stats, folderStats, extensionStats, DateTimeOffset.UtcNow);
+        // Final batch with complete totals.
+        yield return CreateBatch(stats, folderStats, extensionStats, rootPath, DateTimeOffset.UtcNow);
     }
 
     private static async Task ProcessDirectoriesAsync(
         ChannelReader<string> reader,
-        ChannelWriter<string> writer,
+        WorkTracker work,
+        string rootPath,
         ScanStats stats,
         ConcurrentDictionary<string, FolderEntry> folderStats,
         ConcurrentDictionary<string, ExtensionEntry> extensionStats,
-        HashSet<string> excludePatterns,
+        HashSet<string> excludeNames,
         CancellationToken ct)
     {
-        try
+        await foreach (var directoryPath in reader.ReadAllAsync(ct))
         {
-            await foreach (var directoryPath in reader.ReadAllAsync(ct))
+            try
             {
-                try
-                {
-                    await ScanDirectoryAsync(directoryPath, writer, stats, folderStats, extensionStats, excludePatterns, ct);
-                }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException or IOException)
-                {
-                    // Skip inaccessible directories
-                }
+                await ScanDirectoryAsync(directoryPath, work, rootPath, stats, folderStats, extensionStats, excludeNames, ct);
             }
-        }
-        catch (InvalidOperationException)
-        {
-            // Channel was completed
+            catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException or IOException)
+            {
+                // Skip inaccessible directories
+            }
+            finally
+            {
+                work.Complete();
+            }
         }
     }
 
     private static async Task ScanDirectoryAsync(
         string directoryPath,
-        ChannelWriter<string> writer,
+        WorkTracker work,
+        string rootPath,
         ScanStats stats,
         ConcurrentDictionary<string, FolderEntry> folderStats,
         ConcurrentDictionary<string, ExtensionEntry> extensionStats,
-        HashSet<string> excludePatterns,
+        HashSet<string> excludeNames,
         CancellationToken ct)
     {
-        if (ShouldExcludePath(directoryPath, excludePatterns))
-            return;
-
-        var searchPath = Path.Combine(directoryPath, "*");
+        var searchPath = ToExtendedLengthPath(directoryPath) + @"\*";
         var findHandle = Win32.FindFirstFileEx(
             searchPath,
             Win32.FINDEX_INFO_LEVELS.FindExInfoBasic,
@@ -130,9 +135,9 @@ public sealed class Win32WalkerEngine : IScanEngine
         if (findHandle.IsInvalid)
             return;
 
-        var folderEntry = folderStats.GetOrAdd(directoryPath, _ => new FolderEntry());
         var localFileCount = 0L;
         var localByteCount = 0L;
+        var entriesSeen = 0L;
 
         try
         {
@@ -143,22 +148,17 @@ public sealed class Win32WalkerEngine : IScanEngine
                 if (findData.cFileName == "." || findData.cFileName == "..")
                     continue;
 
-                var fullPath = Path.Combine(directoryPath, findData.cFileName);
-
-                if (findData.IsDirectory && !findData.IsReparsePoint)
+                if (findData.IsDirectory)
                 {
-                    Interlocked.Increment(ref stats.DirsScanned);
-                    try
+                    // Skip reparse points (junctions/symlinks) to avoid cycles and double-counting;
+                    // skip excluded directories entirely, before they enter the queue.
+                    if (!findData.IsReparsePoint && !excludeNames.Contains(findData.cFileName))
                     {
-                        await writer.WriteAsync(fullPath, ct);
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // Writer is closed, stop processing
-                        break;
+                        Interlocked.Increment(ref stats.DirsScanned);
+                        work.Enqueue(Path.Combine(directoryPath, findData.cFileName));
                     }
                 }
-                else if (!findData.IsDirectory)
+                else
                 {
                     Interlocked.Increment(ref stats.FilesScanned);
                     Interlocked.Add(ref stats.BytesTotal, findData.FileSize);
@@ -166,23 +166,23 @@ public sealed class Win32WalkerEngine : IScanEngine
                     localFileCount++;
                     localByteCount += findData.FileSize;
 
-                    // Track extension stats
                     var extension = Path.GetExtension(findData.cFileName).ToLowerInvariant();
                     if (string.IsNullOrEmpty(extension))
                         extension = "<no extension>";
 
                     extensionStats.AddOrUpdate(
                         extension,
-                        new ExtensionEntry { FileCount = 1, Bytes = findData.FileSize },
-                        (_, existing) => new ExtensionEntry
+                        static (_, size) => new ExtensionEntry { FileCount = 1, Bytes = size },
+                        static (_, existing, size) => new ExtensionEntry
                         {
                             FileCount = existing.FileCount + 1,
-                            Bytes = existing.Bytes + findData.FileSize
-                        });
+                            Bytes = existing.Bytes + size
+                        },
+                        findData.FileSize);
                 }
 
-                // Yield periodically to prevent blocking
-                if ((localFileCount % 100) == 0)
+                // Yield periodically so a huge directory can't monopolize a worker.
+                if ((++entriesSeen & 511) == 0)
                     await Task.Yield();
 
             } while (Win32.FindNextFile(findHandle, out findData));
@@ -192,22 +192,57 @@ public sealed class Win32WalkerEngine : IScanEngine
             findHandle.Dispose();
         }
 
-        // Update folder stats
-        folderEntry.FileCount += localFileCount;
-        folderEntry.Bytes += localByteCount;
+        // Add this directory's own file totals to itself and every ancestor up to the
+        // scan root, so folder sizes are recursive (like WizTree/WinDirStat).
+        PropagateToAncestors(directoryPath, rootPath, localByteCount, localFileCount, folderStats);
+    }
+
+    private static void PropagateToAncestors(
+        string directoryPath,
+        string rootPath,
+        long bytes,
+        long fileCount,
+        ConcurrentDictionary<string, FolderEntry> folderStats)
+    {
+        if (bytes == 0 && fileCount == 0)
+            return;
+
+        var current = directoryPath;
+        while (current is not null && current.Length >= rootPath.Length)
+        {
+            var entry = folderStats.GetOrAdd(current, static _ => new FolderEntry());
+            Interlocked.Add(ref entry.Bytes, bytes);
+            Interlocked.Add(ref entry.FileCount, fileCount);
+
+            if (string.Equals(current, rootPath, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            current = Path.GetDirectoryName(current);
+        }
+    }
+
+    /// <summary>Prefixes a fully-qualified path with \\?\ so paths longer than MAX_PATH work.</summary>
+    private static string ToExtendedLengthPath(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + path.Substring(2);
+        return @"\\?\" + path;
     }
 
     private static ScanBatch CreateBatch(
         ScanStats stats,
         ConcurrentDictionary<string, FolderEntry> folderStats,
         ConcurrentDictionary<string, ExtensionEntry> extensionStats,
+        string rootPath,
         DateTimeOffset timestamp)
     {
         var topFolders = folderStats
-            .Where(kvp => kvp.Value.Bytes > 0)
-            .OrderByDescending(kvp => kvp.Value.Bytes)
+            .Select(kvp => new FolderStat(kvp.Key, Interlocked.Read(ref kvp.Value.Bytes), Interlocked.Read(ref kvp.Value.FileCount)))
+            .Where(f => f.Bytes > 0 && !string.Equals(f.Path, rootPath, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(f => f.Bytes)
             .Take(100)
-            .Select(kvp => new FolderStat(kvp.Key, kvp.Value.Bytes, kvp.Value.FileCount))
             .ToList();
 
         var topExtensions = extensionStats
@@ -217,47 +252,60 @@ public sealed class Win32WalkerEngine : IScanEngine
             .ToList();
 
         return new ScanBatch(
-            stats.FilesScanned,
-            stats.DirsScanned,
-            stats.BytesTotal,
+            Interlocked.Read(ref stats.FilesScanned),
+            Interlocked.Read(ref stats.DirsScanned),
+            Interlocked.Read(ref stats.BytesTotal),
             timestamp,
             topFolders,
             topExtensions);
     }
 
-    private static HashSet<string> CreateExcludePatterns(IReadOnlyList<string> excludes)
+    private static HashSet<string> CreateExcludeNames(IReadOnlyList<string> excludes)
     {
-        var patterns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Matched against individual directory names, not full paths.
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "WinSxS",
+            "Package Cache",
+            ".git",
+            "node_modules",
+            "$Recycle.Bin",
+            "System Volume Information",
+        };
 
-        // Default exclusions
-        patterns.Add("WinSxS");
-        patterns.Add("Package Cache");
-        patterns.Add(".git");
-        patterns.Add("node_modules");
-        patterns.Add("$Recycle.Bin");
-        patterns.Add("System Volume Information");
-        patterns.Add("ProgramData\\Microsoft\\Windows\\WER");
-
-        // Add user exclusions
         foreach (var exclude in excludes)
         {
-            patterns.Add(exclude);
+            if (!string.IsNullOrWhiteSpace(exclude))
+                names.Add(exclude.Trim());
         }
 
-        return patterns;
+        return names;
     }
 
-    private static bool ShouldExcludePath(string path, HashSet<string> excludePatterns)
+    /// <summary>
+    /// Tracks outstanding directories; completes the channel when all queued work is done.
+    /// This is what lets the scan terminate: without it the workers would wait on the
+    /// channel forever.
+    /// </summary>
+    private sealed class WorkTracker
     {
-        var pathSegments = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        private readonly ChannelWriter<string> _writer;
+        private long _pending;
 
-        foreach (var segment in pathSegments)
+        public WorkTracker(ChannelWriter<string> writer) => _writer = writer;
+
+        public void Enqueue(string directoryPath)
         {
-            if (excludePatterns.Contains(segment))
-                return true;
+            Interlocked.Increment(ref _pending);
+            if (!_writer.TryWrite(directoryPath))
+                Complete();
         }
 
-        return false;
+        public void Complete()
+        {
+            if (Interlocked.Decrement(ref _pending) == 0)
+                _writer.TryComplete();
+        }
     }
 
     private sealed class ScanStats
