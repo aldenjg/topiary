@@ -1,0 +1,36 @@
+# .NET build artifacts
+[Bb]in/
+[Oo]bj/
+.vs/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.binlog
+
+# Node / React
+node_modules/
+dist/
+dist-ssr/
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# AI assistant local files (intentionally not published)
+.claude/
+CLAUDE.md
+
+# Local secrets / config
+.env
+.env.*
+appsettings.Development.json
