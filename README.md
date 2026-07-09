@@ -4,19 +4,19 @@
 
 Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win32 scanning engine with a modern React frontend, hosted in a WPF WebView2 hybrid application. It delivers WizTree-level performance while maintaining a beautiful, responsive user interface.
 
-## 🚀 Key Features
+## Key Features
 
-- **🚀 MFT Fast Scan**: Reads the NTFS Master File Table directly (the WizTree technique) — entire drives in seconds when running as administrator
-- **⚡ Win32 Fallback Scanning**: FindFirstFileEx with FIND_FIRST_EX_LARGE_FETCH parallel walking for non-NTFS volumes or non-elevated runs
-- **🎨 Modern UI**: React + TypeScript + Tailwind CSS + shadcn/ui components with beautiful gradients and animations
-- **🔗 Hybrid Architecture**: WebView2 bridge enabling seamless C# ↔ JavaScript communication
-- **🤖 AI-Powered Insights**: OpenAI API integration for intelligent cleanup recommendations and storage optimization
-- **📊 Real-Time Progress**: Live scanning progress with files/sec metrics and instant updates
-- **🎯 Smart Analysis**: Top folders, file type breakdown, and AI-generated space optimization tips
-- **❌ Instant Cancellation**: Cancel scans immediately with proper cleanup
-- **🔒 Privacy-First**: AI insights use aggregated statistics only, never raw file paths
+- ** MFT Fast Scan**: Reads the NTFS Master File Table directly (the WizTree technique) — entire drives in seconds when running as administrator
+- ** Win32 Fallback Scanning**: FindFirstFileEx with FIND_FIRST_EX_LARGE_FETCH parallel walking for non-NTFS volumes or non-elevated runs
+- ** Modern UI**: React + TypeScript + Tailwind CSS + shadcn/ui components with beautiful gradients and animations
+- ** Hybrid Architecture**: WebView2 bridge enabling seamless C# ↔ JavaScript communication
+- ** AI-Powered Insights**: OpenAI API integration for intelligent cleanup recommendations and storage optimization
+- ** Real-Time Progress**: Live scanning progress with files/sec metrics and instant updates
+- ** Smart Analysis**: Top folders, file type breakdown, and AI-generated space optimization tips
+- ** Instant Cancellation**: Cancel scans immediately with proper cleanup
+- ** Privacy-First**: AI insights use aggregated statistics only, never raw file paths
 
-## 📋 Architecture Overview
+## Architecture Overview
 
 ```
 ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
@@ -54,7 +54,7 @@ Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win3
 - Real-time progress tracking and cancellation support
 - AI insights cards based on aggregated scan data
 
-## 🛠️ Prerequisites
+##  Prerequisites
 
 - **Windows 10/11** (WebView2 runtime)
 - **.NET 8 SDK**
@@ -62,7 +62,7 @@ Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win3
 - **Visual Studio 2022** or **VS Code** (recommended)
 - **OpenAI API Key** (optional, for AI insights - set `OPENAI_API_KEY` environment variable)
 
-## 🚀 Quick Start
+##  Quick Start
 
 ### Build and Run
 
@@ -95,7 +95,7 @@ cd Topiary.Desktop
 dotnet run
 ```
 
-## 📊 Performance Benchmarks
+## Performance Benchmarks
 
 | Metric | Traditional .NET | **Win32 Walker** | **MFT Fast Scan** |
 |--------|------------------|------------------|-------------------|
@@ -109,7 +109,7 @@ The engine is selected automatically per scan: MFT when the volume is NTFS and t
 process is elevated, Win32 walker otherwise. The active engine is shown in the UI
 while scanning.
 
-## 🧪 Testing
+## Testing
 
 ```bash
 # Run unit tests
@@ -122,7 +122,7 @@ dotnet test
 # - AI insights generation logic
 ```
 
-## 🏗️ Project Structure
+## Project Structure
 
 ```
 topiary/
@@ -151,7 +151,7 @@ topiary/
 └── README.md
 ```
 
-## 💡 AI-Powered Insights
+## AI-Powered Insights
 
 Topiary uses OpenAI's GPT-4o-mini to provide intelligent cleanup recommendations by analyzing aggregated scan data:
 
@@ -165,7 +165,7 @@ Topiary uses OpenAI's GPT-4o-mini to provide intelligent cleanup recommendations
 
 **Setup**: Set the `OPENAI_API_KEY` environment variable to enable AI insights. The app will work without it, but AI insights will be unavailable.
 
-## 🔧 Configuration
+## Configuration
 
 ### Scan Exclusions
 
@@ -186,14 +186,14 @@ var engine = new Win32WalkerEngine(
 );
 ```
 
-## 🚧 Known Limitations
+## Known Limitations
 
 - **Windows Only**: raw NTFS access and Win32 FindFirstFileEx require Windows
 - **MFT scan needs admin**: the app requests elevation (`highestAvailable`); without it, scans use the slower Win32 walker
 - **WebView2 Dependency**: Requires WebView2 runtime (bundled with Windows 11)
 - **Memory Scaling**: MFT scans hold per-record metadata in memory (~100-300MB for multi-million-file volumes)
 
-## 🔮 Future Enhancements
+## Future Enhancements
 
 - **Explorer Drill-Down**: Virtual directory tree with on-demand loading
 - **Export Functionality**: Save results to CSV/JSON/PDF formats
@@ -201,7 +201,7 @@ var engine = new Win32WalkerEngine(
 - **Multi-Drive Scanning**: Parallel scanning of multiple volumes
 - **Cloud Integration**: Export large files to cloud storage services
 
-## 🤝 Contributing
+## Contributing
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
@@ -217,17 +217,6 @@ var engine = new Win32WalkerEngine(
 - Update TypeScript types for UI changes
 - Test on Windows 10/11 with various drive sizes
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **WizTree** inspiration for Win32 scanning techniques
-- **shadcn/ui** for beautiful React components
-- **WebView2** team for seamless web/native integration
-- **Tailwind CSS** for utility-first styling approach
-
----
-
-**⚡ Built for speed. Designed for clarity. Optimized for Windows.**
