@@ -17,25 +17,33 @@ public sealed class OpenAIService
     private const string DefaultModel = "gpt-5.6-luna";
     private const string ResponsesEndpoint = "https://api.openai.com/v1/responses";
 
-    private readonly string? _apiKey;
+    private readonly string? _envApiKey;
+    private volatile string? _storedApiKey;
     private readonly string _model;
     private readonly HttpClient _httpClient;
 
-    public OpenAIService(string? apiKey = null)
+    public OpenAIService(string? storedApiKey = null)
     {
-        _apiKey = apiKey ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        _envApiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        _storedApiKey = storedApiKey;
         _model = Environment.GetEnvironmentVariable("TOPIARY_OPENAI_MODEL") is { Length: > 0 } model
             ? model
             : DefaultModel;
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-
-        if (!string.IsNullOrWhiteSpace(_apiKey))
-        {
-            _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-        }
     }
 
-    public bool IsAvailable => !string.IsNullOrWhiteSpace(_apiKey);
+    // Environment variable wins (developer override); otherwise the key the
+    // user saved in-app, held DPAPI-encrypted on disk by SettingsService.
+    private string? ApiKey =>
+        !string.IsNullOrWhiteSpace(_envApiKey) ? _envApiKey : _storedApiKey;
+
+    public bool IsAvailable => !string.IsNullOrWhiteSpace(ApiKey);
+
+    /// <summary>Swaps the user-saved key at runtime (null/blank clears it).</summary>
+    public void UpdateStoredApiKey(string? apiKey)
+    {
+        _storedApiKey = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
+    }
 
     public async Task<AIInsightResult> GenerateInsightsAsync(AIAnalysisContext context, CancellationToken ct = default)
     {
@@ -67,8 +75,12 @@ public sealed class OpenAIService
             };
 
             var json = JsonSerializer.Serialize(requestBody);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var response = await _httpClient.PostAsync(ResponsesEndpoint, content, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, ResponsesEndpoint)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+            using var response = await _httpClient.SendAsync(request, ct);
 
             var responseJson = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)

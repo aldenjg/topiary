@@ -10,6 +10,7 @@ interface AppStore extends ScanState {
   requestDrives: () => void;
   reset: () => void;
   generateAIInsights: () => void;
+  setApiKey: (apiKey: string) => void;
 
   // Internal update methods
   handleMessage: (message: ToWebMessage) => void;
@@ -107,6 +108,12 @@ export const useStore = create<AppStore>((set) => ({
     postMessage({ type: 'GenerateAIInsights' });
   },
 
+  setApiKey: (apiKey: string) => {
+    // The host answers with ApiKeyStatus, which kicks off generation.
+    set({ aiStatus: 'loading', aiError: null });
+    postMessage({ type: 'SetApiKey', apiKey });
+  },
+
   // Message handler
   handleMessage: (message: ToWebMessage) => {
     switch (message.type) {
@@ -159,6 +166,16 @@ export const useStore = create<AppStore>((set) => ({
           aiStatus: message.status === 'ok' ? 'done' : message.status,
           aiError: message.error ?? null,
         });
+        break;
+
+      case 'ApiKeyStatus':
+        if (message.hasKey) {
+          // Key saved — generate right away so a bad key surfaces immediately.
+          postMessage({ type: 'GenerateAIInsights' });
+          set({ aiStatus: 'loading', aiError: null });
+        } else {
+          set({ aiStatus: 'unavailable', aiError: null });
+        }
         break;
     }
   },

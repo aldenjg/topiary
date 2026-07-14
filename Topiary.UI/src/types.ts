@@ -6,7 +6,8 @@ export type FromWebMessage =
   | { type: "OpenPath"; path: string }
   | { type: "DrillDown"; path: string }
   | { type: "GetDrives" }
-  | { type: "GenerateAIInsights" };
+  | { type: "GenerateAIInsights" }
+  | { type: "SetApiKey"; apiKey: string };
 
 export type ToWebMessage =
   | { type: "ScanStarted"; path: string; engine: string }
@@ -15,7 +16,8 @@ export type ToWebMessage =
   | { type: "ScanComplete"; elapsedMs: number }
   | { type: "ScanError"; message: string }
   | { type: "Drives"; drives: DriveInfo[] }
-  | { type: "AIInsights"; status: AIInsightStatus; insights: AIInsight[]; error: string | null };
+  | { type: "AIInsights"; status: AIInsightStatus; insights: AIInsight[]; error: string | null }
+  | { type: "ApiKeyStatus"; hasKey: boolean };
 
 export interface FolderStat {
   path: string;

@@ -11,6 +11,7 @@ public partial class MainWindow : Window
 {
     private readonly IScanEngine _walkerEngine;
     private readonly IScanEngine _mftEngine;
+    private readonly SettingsService _settingsService;
     private readonly OpenAIService _openAIService;
     private CancellationTokenSource? _scanCancellation;
     private readonly Timer _progressTimer;
@@ -33,7 +34,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         _walkerEngine = new Win32WalkerEngine();
         _mftEngine = new MftScanEngine();
-        _openAIService = new OpenAIService();
+        _settingsService = new SettingsService();
+        _openAIService = new OpenAIService(_settingsService.LoadApiKey());
         _progressTimer = new Timer(UpdateProgress, null, Timeout.Infinite, Timeout.Infinite);
 
         _jsonOptions = new JsonSerializerOptions
@@ -174,6 +176,23 @@ public partial class MainWindow : Window
             case GenerateAIInsightsMessage:
                 await GenerateAIInsights();
                 break;
+            case SetApiKeyMessage setKey:
+                await SetApiKey(setKey.apiKey);
+                break;
+        }
+    }
+
+    private async Task SetApiKey(string apiKey)
+    {
+        try
+        {
+            _settingsService.SaveApiKey(apiKey);
+            _openAIService.UpdateStoredApiKey(apiKey);
+            await PostWebMessage(new ApiKeyStatusMessage(_openAIService.IsAvailable));
+        }
+        catch (Exception ex)
+        {
+            await PostWebMessage(new ScanErrorMessage($"Failed to save API key: {ex.Message}"));
         }
     }
 

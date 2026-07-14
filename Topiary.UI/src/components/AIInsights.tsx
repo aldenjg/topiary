@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Sparkles, Loader2, FolderOpen, RefreshCw, KeyRound, CircleCheck, TriangleAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Sparkles, Loader2, FolderOpen, RefreshCw, KeyRound, CircleCheck, TriangleAlert, Lock } from 'lucide-react';
 import { useStore } from '../store';
 import { formatBytes } from '../utils';
 
@@ -65,13 +65,7 @@ export function AIInsights() {
           Scan complete — generating suggestions in the background…
         </div>
       ) : aiStatus === 'unavailable' ? (
-        <div className="flex items-center justify-center gap-2.5 py-6 text-sm text-ink-muted">
-          <KeyRound className="h-4 w-4 shrink-0" />
-          <span>
-            Set the <code className="font-mono text-xs">OPENAI_API_KEY</code> environment variable and restart
-            Topiary to enable AI suggestions.
-          </span>
-        </div>
+        <ApiKeyForm />
       ) : aiStatus === 'error' ? (
         <div className="flex items-center justify-center gap-2.5 py-6 text-sm text-ink-muted">
           <TriangleAlert className="h-4 w-4 shrink-0" style={{ color: 'var(--color-critical)' }} />
@@ -127,5 +121,52 @@ export function AIInsights() {
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Shown when no API key is configured: lets the user paste their own OpenAI
+ * key. The host encrypts it with Windows DPAPI (current-user scope) before
+ * storing — it never exists on disk in plaintext.
+ */
+function ApiKeyForm() {
+  const setApiKey = useStore((s) => s.setApiKey);
+  const [key, setKey] = useState('');
+
+  return (
+    <div className="mx-auto max-w-md py-5">
+      <div className="flex items-center justify-center gap-2 text-sm text-ink-secondary">
+        <KeyRound className="h-4 w-4 shrink-0 text-accent" />
+        Add your OpenAI API key to enable cleanup suggestions
+      </div>
+      <form
+        className="mt-3 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (key.trim()) setApiKey(key.trim());
+        }}
+      >
+        <input
+          type="password"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          placeholder="sk-…"
+          autoComplete="off"
+          className="min-w-0 flex-1 rounded-lg border border-hairline bg-raised/50 px-3 py-2 font-mono text-xs placeholder:text-ink-muted focus:border-accent/60 focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!key.trim()}
+          className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+        >
+          Save
+        </button>
+      </form>
+      <p className="mt-2.5 flex items-start gap-1.5 text-xs text-ink-muted">
+        <Lock className="mt-0.5 h-3 w-3 shrink-0" />
+        Stored encrypted on this PC (Windows DPAPI, tied to your Windows account) and only ever sent to OpenAI.
+        Get a key at platform.openai.com.
+      </p>
+    </div>
   );
 }

@@ -10,6 +10,7 @@ namespace Topiary.Desktop;
 [JsonDerivedType(typeof(DrillDownMessage), "DrillDown")]
 [JsonDerivedType(typeof(GetDrivesMessage), "GetDrives")]
 [JsonDerivedType(typeof(GenerateAIInsightsMessage), "GenerateAIInsights")]
+[JsonDerivedType(typeof(SetApiKeyMessage), "SetApiKey")]
 public abstract record FromWebMessage;
 
 public sealed record StartScanMessage(string path, string[] excludes) : FromWebMessage;
@@ -18,6 +19,7 @@ public sealed record OpenPathMessage(string path) : FromWebMessage;
 public sealed record DrillDownMessage(string path) : FromWebMessage;
 public sealed record GetDrivesMessage : FromWebMessage;
 public sealed record GenerateAIInsightsMessage : FromWebMessage;
+public sealed record SetApiKeyMessage(string apiKey) : FromWebMessage;
 
 // Messages from C# to Web
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
@@ -28,6 +30,7 @@ public sealed record GenerateAIInsightsMessage : FromWebMessage;
 [JsonDerivedType(typeof(ScanErrorMessage), "ScanError")]
 [JsonDerivedType(typeof(DrivesMessage), "Drives")]
 [JsonDerivedType(typeof(AIInsightsMessage), "AIInsights")]
+[JsonDerivedType(typeof(ApiKeyStatusMessage), "ApiKeyStatus")]
 public abstract record ToWebMessage;
 
 public sealed record ScanStartedMessage(string path, string engine) : ToWebMessage;
@@ -37,6 +40,7 @@ public sealed record ScanCompleteMessage(long elapsedMs) : ToWebMessage;
 public sealed record ScanErrorMessage(string message) : ToWebMessage;
 public sealed record DrivesMessage(DriveDto[] drives) : ToWebMessage;
 public sealed record AIInsightsMessage(string status, AIInsightDto[] insights, string? error) : ToWebMessage;
+public sealed record ApiKeyStatusMessage(bool hasKey) : ToWebMessage;
 
 // DTOs for serialization
 public sealed record DriveDto(string Root, string Label, long TotalBytes, long FreeBytes, string Format);
