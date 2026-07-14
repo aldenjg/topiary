@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Topiary.Desktop", "Topiary.
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Topiary.Engine.Tests", "Topiary.Engine.Tests\Topiary.Engine.Tests.csproj", "{6AA7CF87-A9F8-49FD-8CA9-4382B1FCB184}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Topiary.Desktop.Tests", "Topiary.Desktop.Tests\Topiary.Desktop.Tests.csproj", "{8D87AA21-7F06-4E72-8C29-607D712F7C9E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -30,5 +32,9 @@ Global
 		{6AA7CF87-A9F8-49FD-8CA9-4382B1FCB184}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{6AA7CF87-A9F8-49FD-8CA9-4382B1FCB184}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{6AA7CF87-A9F8-49FD-8CA9-4382B1FCB184}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8D87AA21-7F06-4E72-8C29-607D712F7C9E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8D87AA21-7F06-4E72-8C29-607D712F7C9E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8D87AA21-7F06-4E72-8C29-607D712F7C9E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8D87AA21-7F06-4E72-8C29-607D712F7C9E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

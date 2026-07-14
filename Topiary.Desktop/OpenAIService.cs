@@ -143,7 +143,7 @@ public sealed class OpenAIService
           for stale installers (.exe/.msi/.zip).
         """;
 
-    private static string BuildAnalysisInput(AIAnalysisContext context)
+    internal static string BuildAnalysisInput(AIAnalysisContext context)
     {
         const double gb = 1024.0 * 1024.0 * 1024.0;
         var sb = new StringBuilder();
@@ -209,7 +209,7 @@ public sealed class OpenAIService
     /// Pulls the generated text out of a Responses API result:
     /// output[] -> item with type "message" -> content[] -> item with type "output_text".
     /// </summary>
-    private static string? ExtractOutputText(string responseJson)
+    internal static string? ExtractOutputText(string responseJson)
     {
         using var doc = JsonDocument.Parse(responseJson);
         var root = doc.RootElement;
@@ -243,7 +243,7 @@ public sealed class OpenAIService
         return null;
     }
 
-    private static string ExtractApiError(string responseJson)
+    internal static string ExtractApiError(string responseJson)
     {
         try
         {
