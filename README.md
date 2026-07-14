@@ -156,6 +156,16 @@ topiary/
 └── README.md
 ```
 
+## Building the Installer
+
+A distributable Windows installer (self-contained — no .NET install required, WebView2 runtime auto-installed if missing) can be built with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+cd installer
+.\build-installer.ps1 -Version 1.0.0
+# -> installer\output\TopiarySetup-1.0.0.exe
+```
+
 ## AI-Powered Insights
 
 Topiary uses the OpenAI Responses API with strict structured outputs (GPT-5.6 Luna by default) to provide intelligent cleanup recommendations by analyzing aggregated scan data:
