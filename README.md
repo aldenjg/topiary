@@ -166,6 +166,15 @@ cd installer
 # -> installer\output\TopiarySetup-1.0.0.exe
 ```
 
+### Releasing
+
+Releases are automated: pushing a version tag builds the installer in CI and publishes it as the latest GitHub Release.
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ## AI-Powered Insights
 
 Topiary uses the OpenAI Responses API with strict structured outputs (GPT-5.6 Luna by default) to provide intelligent cleanup recommendations by analyzing aggregated scan data:

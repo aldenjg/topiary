@@ -48,7 +48,7 @@ if (-not (Test-Path $bootstrapper)) {
 
 Write-Host "==> Compiling installer" -ForegroundColor Cyan
 $iscc = @(
-    "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
     "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found - install from https://jrsoftware.org/isinfo.php" }

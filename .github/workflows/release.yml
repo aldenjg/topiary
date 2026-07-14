@@ -1,0 +1,52 @@
+name: Release
+
+# Pushing a version tag (v1.0.0, v1.2.3, ...) builds the installer and
+# publishes it as a GitHub Release, which becomes the new "Latest".
+#
+#   git tag v1.0.0
+#   git push origin v1.0.0
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build installer & publish release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: Topiary.UI/package-lock.json
+
+      - name: Run tests
+        run: dotnet test --configuration Release
+
+      # Inno Setup 6 is preinstalled on windows-latest runners.
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          .\installer\build-installer.ps1 -Version $version
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" (Get-Item installer\output\TopiarySetup-*.exe).FullName `
+            --title "Topiary ${{ github.ref_name }}" `
+            --generate-notes
