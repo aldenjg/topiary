@@ -1,5 +1,10 @@
 # Topiary - Hybrid Windows Disk Space Analyzer
 
+[![CI](https://github.com/aldenjg/topiary/actions/workflows/ci.yml/badge.svg)](https://github.com/aldenjg/topiary/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB)](https://react.dev/)
+
 **Modern disk space analysis with lightning-fast Win32 scanning and responsive React UI**
 
 Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win32 scanning engine with a modern React frontend, hosted in a WPF WebView2 hybrid application. It delivers WizTree-level performance while maintaining a beautiful, responsive user interface.
