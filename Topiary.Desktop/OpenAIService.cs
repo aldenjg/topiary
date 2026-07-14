@@ -51,6 +51,9 @@ public sealed class OpenAIService
                 model = _model,
                 instructions = SystemInstructions,
                 input = BuildAnalysisInput(context),
+                // Suggestions should arrive seconds after the scan, not minutes;
+                // low effort is plenty for pattern-matching over aggregates.
+                reasoning = new { effort = "low" },
                 text = new
                 {
                     format = new

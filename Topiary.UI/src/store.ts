@@ -38,6 +38,13 @@ export const useStore = create<AppStore>((set) => ({
 
   // Actions
   startScan: (path: string, excludes: string[] = []) => {
+    if (!hasBridge()) {
+      // Browser preview has no scan engine — a real scan can never progress
+      // here. Show the sample dataset instead of an eternal "Scanning…" state.
+      set(demoSnapshot());
+      return;
+    }
+
     set({
       isScanning: true,
       hasResults: false,
@@ -164,20 +171,17 @@ addMessageListener((message: ToWebMessage) => {
 
 // -----------------------------------------------------------------------
 // Browser demo mode: `npm run dev` + open /?demo to preview the UI with
-// realistic data when no WebView2 bridge exists. Never active in the app.
+// realistic SAMPLE data when no WebView2 bridge exists. Never active in
+// the app — the desktop app always has the bridge and shows real drives.
 // -----------------------------------------------------------------------
-if (!hasBridge() && typeof window !== 'undefined') {
-  // Expose the store for browser-devtools poking during UI development
-  (window as unknown as { __store?: typeof useStore }).__store = useStore;
-}
-
-if (!hasBridge() && typeof window !== 'undefined' && window.location.search.includes('demo')) {
+function demoSnapshot(): Partial<ScanState> {
   const gb = (n: number) => Math.round(n * 1024 * 1024 * 1024);
-  useStore.setState({
+  return {
     drives: [
-      { root: 'C:\\', label: 'Windows', totalBytes: gb(466), freeBytes: gb(81), format: 'NTFS' },
-      { root: 'D:\\', label: 'Games', totalBytes: gb(931), freeBytes: gb(412), format: 'NTFS' },
+      { root: 'C:\\', label: 'Sample System', totalBytes: gb(466), freeBytes: gb(81), format: 'NTFS' },
+      { root: 'D:\\', label: 'Sample Data', totalBytes: gb(931), freeBytes: gb(412), format: 'NTFS' },
     ],
+    isScanning: false,
     hasResults: true,
     currentPath: 'C:\\',
     scanEngine: 'MFT fast scan',
@@ -244,5 +248,14 @@ if (!hasBridge() && typeof window !== 'undefined' && window.location.search.incl
         path: 'C:\\Users\\Alden\\Videos',
       },
     ],
-  });
+  };
+}
+
+if (!hasBridge() && typeof window !== 'undefined') {
+  // Expose the store for browser-devtools poking during UI development
+  (window as unknown as { __store?: typeof useStore }).__store = useStore;
+
+  if (window.location.search.includes('demo')) {
+    useStore.setState(demoSnapshot());
+  }
 }

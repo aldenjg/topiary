@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { TreePine, HardDrive, Play, AlertCircle, Zap, FolderSearch, RotateCcw } from 'lucide-react';
+import { TreePine, HardDrive, Play, AlertCircle, Zap, FolderSearch, RotateCcw, FlaskConical } from 'lucide-react';
 import { useStore } from '../store';
-import { formatBytes } from '../utils';
+import { formatBytes, hasBridge } from '../utils';
 import { StorageOverview } from './StorageOverview';
 import { FolderList } from './FolderList';
 import { TypeList } from './TypeList';
@@ -27,6 +27,12 @@ export function Dashboard() {
         </div>
 
         <div className="flex items-center gap-2">
+          {!hasBridge() && (
+            <div className="flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs text-ink-secondary">
+              <FlaskConical className="h-3 w-3 text-accent" />
+              Demo preview — sample data
+            </div>
+          )}
           {showResults && scanEngine && (
             <div className="flex items-center gap-1.5 rounded-full border border-hairline px-3 py-1 text-xs text-ink-secondary">
               <Zap className="h-3 w-3 text-accent" />

@@ -62,7 +62,7 @@ export function AIInsights() {
       {aiStatus === 'idle' || aiStatus === 'loading' ? (
         <div className="flex items-center justify-center gap-2.5 py-8 text-sm text-ink-muted">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Analyzing your storage profile…
+          Scan complete — generating suggestions in the background…
         </div>
       ) : aiStatus === 'unavailable' ? (
         <div className="flex items-center justify-center gap-2.5 py-6 text-sm text-ink-muted">
