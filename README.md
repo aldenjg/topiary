@@ -153,17 +153,17 @@ topiary/
 
 ## AI-Powered Insights
 
-Topiary uses OpenAI's GPT-4o-mini to provide intelligent cleanup recommendations by analyzing aggregated scan data:
+Topiary uses the OpenAI Responses API with strict structured outputs (GPT-5.6 Luna by default) to provide intelligent cleanup recommendations by analyzing aggregated scan data:
 
-- **Smart Recommendations**: AI analyzes folder sizes, file types, and usage patterns
-- **Actionable Insights**: Specific suggestions for freeing up disk space
-- **Priority-Based**: High/medium/low priority insights for efficient cleanup
-- **Savings Estimates**: Potential space savings calculations
-- **Category Detection**: Automatically identifies cache, media, development, system, and document files
+- **Grounded Recommendations**: Every insight cites real folders, sizes, and file types from your scan
+- **Concrete Next Steps**: Each suggestion names the specific tool or command (Storage Sense, DISM, PatchCleaner, WSL disk compaction, etc.)
+- **One-Click Navigation**: Insights tied to a folder open it directly in Explorer
+- **Priority-Based**: High/medium/low priority insights with conservative savings estimates
+- **Drive-Aware**: Recommendations account for how much free space is left on the drive
 
 **Privacy**: AI insights use only aggregated statistics (file counts, sizes, extensions, folder paths) - never individual file names or content. All analysis is done through OpenAI's API with privacy-first design.
 
-**Setup**: Set the `OPENAI_API_KEY` environment variable to enable AI insights. The app will work without it, but AI insights will be unavailable.
+**Setup**: Set the `OPENAI_API_KEY` environment variable to enable AI insights. The app will work without it, but AI insights will be unavailable. Set `TOPIARY_OPENAI_MODEL` to override the default model.
 
 ## Configuration
 

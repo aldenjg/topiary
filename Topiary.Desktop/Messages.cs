@@ -36,10 +36,10 @@ public sealed record ScanBatchMessage(FolderStatDto[] topFolders, ExtStatDto[] b
 public sealed record ScanCompleteMessage(long elapsedMs) : ToWebMessage;
 public sealed record ScanErrorMessage(string message) : ToWebMessage;
 public sealed record DrivesMessage(DriveDto[] drives) : ToWebMessage;
-public sealed record AIInsightsMessage(AIInsightDto[] insights) : ToWebMessage;
+public sealed record AIInsightsMessage(string status, AIInsightDto[] insights, string? error) : ToWebMessage;
 
 // DTOs for serialization
 public sealed record DriveDto(string Root, string Label, long TotalBytes, long FreeBytes, string Format);
 public sealed record FolderStatDto(string Path, long Bytes, long FileCount);
 public sealed record ExtStatDto(string Extension, long Bytes, long FileCount);
-public sealed record AIInsightDto(string Title, string Description, string Category, double PotentialSavingsGB, string Priority);
+public sealed record AIInsightDto(string Title, string Description, string Category, double PotentialSavingsGB, string Priority, string Action, string? Path);

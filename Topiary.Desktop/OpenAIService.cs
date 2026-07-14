@@ -6,17 +6,29 @@ using Topiary.Engine;
 
 namespace Topiary.Desktop;
 
+/// <summary>
+/// Generates cleanup insights from aggregated scan statistics via the OpenAI
+/// Responses API with strict structured outputs. Privacy-first: only folder
+/// paths, extension totals, and drive-level numbers are sent — never individual
+/// file names or contents.
+/// </summary>
 public sealed class OpenAIService
 {
+    private const string DefaultModel = "gpt-5.6-luna";
+    private const string ResponsesEndpoint = "https://api.openai.com/v1/responses";
+
     private readonly string? _apiKey;
+    private readonly string _model;
     private readonly HttpClient _httpClient;
 
     public OpenAIService(string? apiKey = null)
     {
         _apiKey = apiKey ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-        _httpClient = new HttpClient();
-        _httpClient.Timeout = TimeSpan.FromSeconds(30);
-        
+        _model = Environment.GetEnvironmentVariable("TOPIARY_OPENAI_MODEL") is { Length: > 0 } model
+            ? model
+            : DefaultModel;
+        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+
         if (!string.IsNullOrWhiteSpace(_apiKey))
         {
             _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
@@ -25,177 +37,257 @@ public sealed class OpenAIService
 
     public bool IsAvailable => !string.IsNullOrWhiteSpace(_apiKey);
 
-    public async Task<List<AIInsight>> GenerateInsightsAsync(
-        IReadOnlyList<FolderStat> topFolders,
-        IReadOnlyList<ExtStat> byExtension,
-        ScanProgress progress,
-        CancellationToken ct = default)
+    public async Task<AIInsightResult> GenerateInsightsAsync(AIAnalysisContext context, CancellationToken ct = default)
     {
         if (!IsAvailable)
         {
-            return new List<AIInsight>();
+            return AIInsightResult.Unavailable();
         }
 
         try
         {
-            // Prepare aggregated data for AI analysis (privacy-first: no file paths, only statistics)
-            var folderData = topFolders
-                .Take(20)
-                .Select(f => new
-                {
-                    path = f.Path,
-                    sizeGB = f.Bytes / (1024.0 * 1024.0 * 1024.0),
-                    fileCount = f.FileCount
-                })
-                .ToList();
-
-            var extensionData = byExtension
-                .Take(20)
-                .Select(e => new
-                {
-                    extension = e.Extension,
-                    sizeGB = e.Bytes / (1024.0 * 1024.0 * 1024.0),
-                    fileCount = e.FileCount
-                })
-                .ToList();
-
-            var totalSizeGB = progress.BytesTotal / (1024.0 * 1024.0 * 1024.0);
-
-            var prompt = $@"Analyze this disk space usage data and provide 3-5 actionable insights for smart storage management. Focus on:
-1. Identifying opportunities to free up space
-2. Detecting unusual patterns or potential issues
-3. Recommending optimization strategies
-4. Highlighting large folders or file types that could be archived or cleaned
-
-Data Summary:
-- Total Size: {totalSizeGB:F2} GB
-- Files Scanned: {progress.FilesScanned:N0}
-- Directories Scanned: {progress.DirsScanned:N0}
-
-Top Folders (by size):
-{JsonSerializer.Serialize(folderData, new JsonSerializerOptions { WriteIndented = true })}
-
-Top File Extensions (by size):
-{JsonSerializer.Serialize(extensionData, new JsonSerializerOptions { WriteIndented = true })}
-
-Provide insights in JSON format:
-{{
-  ""insights"": [
-    {{
-      ""title"": ""Short descriptive title"",
-      ""description"": ""Detailed explanation and recommendation"",
-      ""category"": ""cache|media|development|system|documents|other"",
-      ""potentialSavingsGB"": 0.0,
-      ""priority"": ""high|medium|low""
-    }}
-  ]
-}}
-
-Only include insights that are actionable and meaningful. Be specific about potential savings when possible.";
-
             var requestBody = new
             {
-                model = "gpt-4o-mini",
-                messages = new[]
+                model = _model,
+                instructions = SystemInstructions,
+                input = BuildAnalysisInput(context),
+                text = new
                 {
-                    new { role = "system", content = "You are a storage optimization expert. Provide concise, actionable insights based on disk usage statistics. Always respond with valid JSON only." },
-                    new { role = "user", content = prompt }
+                    format = new
+                    {
+                        type = "json_schema",
+                        name = "cleanup_insights",
+                        strict = true,
+                        schema = InsightSchema,
+                    },
                 },
-                temperature = 0.7,
-                response_format = new { type = "json_object" }
             };
 
-            var jsonRequest = JsonSerializer.Serialize(requestBody);
-            var content = new StringContent(jsonRequest, Encoding.UTF8, "application/json");
-
-            var response = await _httpClient.PostAsync("https://api.openai.com/v1/chat/completions", content, ct);
-            response.EnsureSuccessStatusCode();
+            var json = JsonSerializer.Serialize(requestBody);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var response = await _httpClient.PostAsync(ResponsesEndpoint, content, ct);
 
             var responseJson = await response.Content.ReadAsStringAsync(ct);
-            var apiResponse = JsonSerializer.Deserialize<OpenAIResponse>(responseJson, new JsonSerializerOptions
+            if (!response.IsSuccessStatusCode)
             {
-                PropertyNameCaseInsensitive = true
-            });
-
-            if (apiResponse?.Choices != null && apiResponse.Choices.Length > 0)
-            {
-                var messageContent = apiResponse.Choices[0].Message?.Content;
-                if (!string.IsNullOrEmpty(messageContent))
-                {
-                    // Parse JSON response
-                    var jsonStart = messageContent.IndexOf('{');
-                    var jsonEnd = messageContent.LastIndexOf('}') + 1;
-                    
-                    if (jsonStart >= 0 && jsonEnd > jsonStart)
-                    {
-                        var jsonContent = messageContent.Substring(jsonStart, jsonEnd - jsonStart);
-                        var aiResponse = JsonSerializer.Deserialize<AIResponse>(jsonContent, new JsonSerializerOptions
-                        {
-                            PropertyNameCaseInsensitive = true
-                        });
-
-                        if (aiResponse?.Insights != null)
-                        {
-                            return aiResponse.Insights.Select(i => new AIInsight
-                            {
-                                Title = i.Title,
-                                Description = i.Description,
-                                Category = i.Category,
-                                PotentialSavingsGB = i.PotentialSavingsGB,
-                                Priority = i.Priority
-                            }).ToList();
-                        }
-                    }
-                }
+                return AIInsightResult.Failed($"OpenAI API returned {(int)response.StatusCode}: {ExtractApiError(responseJson)}");
             }
 
-            return new List<AIInsight>();
+            var outputText = ExtractOutputText(responseJson);
+            if (outputText is null)
+            {
+                return AIInsightResult.Failed("OpenAI response contained no output text.");
+            }
+
+            var parsed = JsonSerializer.Deserialize<InsightPayload>(outputText, JsonOptions);
+            var insights = (parsed?.Insights ?? new List<AIInsight>())
+                .Where(i => !string.IsNullOrWhiteSpace(i.Title))
+                .ToList();
+
+            return AIInsightResult.Ok(insights);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            // Log error but don't crash - return empty insights
-            System.Diagnostics.Debug.WriteLine($"OpenAI API error: {ex.Message}");
-            return new List<AIInsight>();
+            System.Diagnostics.Debug.WriteLine($"OpenAI API error: {ex}");
+            return AIInsightResult.Failed(ex.Message);
         }
     }
 
-    private sealed class OpenAIResponse
+    private const string SystemInstructions =
+        """
+        You are a Windows storage analyst embedded in a disk space analyzer. You receive
+        aggregated scan statistics (folder sizes, file-extension totals, drive capacity).
+        Produce 3-6 cleanup insights, ordered by potential impact.
+
+        Rules:
+        - Ground every insight in the supplied numbers. Never invent folders, sizes, or
+          file types that are not in the data. Quote real sizes from the data.
+        - When an insight concerns a specific folder from the data, set "path" to that
+          exact folder path so the app can open it in Explorer; otherwise set it to null.
+        - "action" is one short imperative sentence with the concrete next step, naming
+          the specific Windows tool or command when one exists (Storage Sense, Disk
+          Cleanup, "cleanmgr", "wsl --manage <distro> --set-sparse", "npm cache clean",
+          "DISM /Online /Cleanup-Image /StartComponentCleanup", uninstalling via
+          Settings > Apps, etc.). Only recommend safe, reversible, or well-known steps.
+        - "potentialSavingsGB" is a conservative estimate of what the action could
+          realistically free, derived from the data; use 0 if you cannot estimate.
+        - Consider drive pressure: if free space is low relative to capacity, prioritize
+          insights that free space fastest and say so.
+        - Skip generic advice ("delete unused files"), speculation about folders you
+          cannot see inside, and anything that risks user data (e.g. never suggest
+          deleting Documents, Pictures, or whole user profiles).
+        - Windows-specific knowledge you may apply when the data supports it: WinSxS is
+          cleaned by DISM not manual deletion; C:\Windows\Installer holds .msi/.msp
+          caches (orphans removable with PatchCleaner); .vhdx usually means WSL/Docker
+          disks that can be compacted; node_modules and NuGet/pip caches are safely
+          rebuildable; browser and shader caches regenerate; Downloads is a common dump
+          for stale installers (.exe/.msi/.zip).
+        """;
+
+    private static string BuildAnalysisInput(AIAnalysisContext context)
     {
-        public Choice[]? Choices { get; set; }
+        const double gb = 1024.0 * 1024.0 * 1024.0;
+        var sb = new StringBuilder();
+
+        sb.AppendLine($"Scan root: {context.ScanPath}");
+        sb.AppendLine($"Scanned: {context.Progress.BytesTotal / gb:F1} GB across {context.Progress.FilesScanned:N0} files in {context.Progress.DirsScanned:N0} directories.");
+
+        if (context.DriveTotalBytes > 0)
+        {
+            var freePct = 100.0 * context.DriveFreeBytes / context.DriveTotalBytes;
+            sb.AppendLine($"Drive capacity: {context.DriveTotalBytes / gb:F0} GB total, {context.DriveFreeBytes / gb:F1} GB free ({freePct:F0}% free).");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("Largest folders (size | share of scan | files | path):");
+        foreach (var folder in context.TopFolders.Take(25))
+        {
+            var share = context.Progress.BytesTotal > 0 ? 100.0 * folder.Bytes / context.Progress.BytesTotal : 0;
+            sb.AppendLine($"- {folder.Bytes / gb:F2} GB | {share:F1}% | {folder.FileCount:N0} files | {folder.Path}");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("Largest file extensions (size | files | extension):");
+        foreach (var ext in context.ByExtension.Take(25))
+        {
+            sb.AppendLine($"- {ext.Bytes / gb:F2} GB | {ext.FileCount:N0} files | {ext.Extension}");
+        }
+
+        return sb.ToString();
     }
 
-    private sealed class Choice
+    // Strict structured-output schema: every property required, no extras allowed,
+    // enums instead of free-form strings. The API guarantees conforming output.
+    private static readonly JsonElement InsightSchema = JsonSerializer.Deserialize<JsonElement>(
+        """
+        {
+          "type": "object",
+          "properties": {
+            "insights": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string", "description": "Short, specific headline for the insight." },
+                  "description": { "type": "string", "description": "1-3 sentences explaining what the data shows and why it matters." },
+                  "category": { "type": "string", "enum": ["cache", "media", "development", "system", "documents", "apps", "other"] },
+                  "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+                  "potentialSavingsGB": { "type": "number", "description": "Conservative estimate of reclaimable space in GB; 0 if unknown." },
+                  "action": { "type": "string", "description": "One imperative sentence with the concrete next step." },
+                  "path": { "type": ["string", "null"], "description": "Exact folder path from the data this insight refers to, or null." }
+                },
+                "required": ["title", "description", "category", "priority", "potentialSavingsGB", "action", "path"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["insights"],
+          "additionalProperties": false
+        }
+        """);
+
+    /// <summary>
+    /// Pulls the generated text out of a Responses API result:
+    /// output[] -> item with type "message" -> content[] -> item with type "output_text".
+    /// </summary>
+    private static string? ExtractOutputText(string responseJson)
     {
-        public Message? Message { get; set; }
+        using var doc = JsonDocument.Parse(responseJson);
+        var root = doc.RootElement;
+
+        if (root.TryGetProperty("status", out var status) && status.GetString() != "completed")
+        {
+            return null;
+        }
+
+        if (!root.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var item in output.EnumerateArray())
+        {
+            if (item.TryGetProperty("type", out var itemType) && itemType.GetString() == "message" &&
+                item.TryGetProperty("content", out var contents) && contents.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in contents.EnumerateArray())
+                {
+                    if (part.TryGetProperty("type", out var partType) && partType.GetString() == "output_text" &&
+                        part.TryGetProperty("text", out var text))
+                    {
+                        return text.GetString();
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
-    private sealed class Message
+    private static string ExtractApiError(string responseJson)
     {
-        public string? Content { get; set; }
+        try
+        {
+            using var doc = JsonDocument.Parse(responseJson);
+            if (doc.RootElement.TryGetProperty("error", out var error) &&
+                error.TryGetProperty("message", out var message))
+            {
+                return message.GetString() ?? "unknown error";
+            }
+        }
+        catch (JsonException)
+        {
+            // Non-JSON error body; fall through.
+        }
+
+        return "unknown error";
     }
 
-    private sealed class AIResponse
+    private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        public List<AIInsightData>? Insights { get; set; }
-    }
+        PropertyNameCaseInsensitive = true,
+    };
 
-    private sealed class AIInsightData
+    private sealed class InsightPayload
     {
-        public string Title { get; set; } = string.Empty;
-        public string Description { get; set; } = string.Empty;
-        public string Category { get; set; } = "other";
-        public double PotentialSavingsGB { get; set; }
-        public string Priority { get; set; } = "medium";
+        public List<AIInsight>? Insights { get; set; }
     }
 }
+
+/// <summary>Aggregated, privacy-safe context handed to the AI for analysis.</summary>
+public sealed record AIAnalysisContext(
+    string ScanPath,
+    long DriveTotalBytes,
+    long DriveFreeBytes,
+    IReadOnlyList<FolderStat> TopFolders,
+    IReadOnlyList<ExtStat> ByExtension,
+    ScanProgress Progress
+);
 
 public sealed class AIInsight
 {
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string Category { get; set; } = "other";
-    public double PotentialSavingsGB { get; set; }
     public string Priority { get; set; } = "medium";
+    public double PotentialSavingsGB { get; set; }
+    public string Action { get; set; } = string.Empty;
+    public string? Path { get; set; }
+}
+
+/// <summary>
+/// Outcome of an insight request. Status is "ok", "unavailable" (no API key),
+/// or "error" — the UI renders each state differently instead of guessing.
+/// </summary>
+public sealed record AIInsightResult(string Status, List<AIInsight> Insights, string? Error)
+{
+    public static AIInsightResult Ok(List<AIInsight> insights) => new("ok", insights, null);
+    public static AIInsightResult Unavailable() => new("unavailable", new List<AIInsight>(), null);
+    public static AIInsightResult Failed(string error) => new("error", new List<AIInsight>(), error);
 }
 
 public sealed record ScanProgress(
@@ -203,4 +295,3 @@ public sealed record ScanProgress(
     long DirsScanned,
     long BytesTotal
 );
-

@@ -15,7 +15,7 @@ export type ToWebMessage =
   | { type: "ScanComplete"; elapsedMs: number }
   | { type: "ScanError"; message: string }
   | { type: "Drives"; drives: DriveInfo[] }
-  | { type: "AIInsights"; insights: AIInsight[] };
+  | { type: "AIInsights"; status: AIInsightStatus; insights: AIInsight[]; error: string | null };
 
 export interface FolderStat {
   path: string;
@@ -37,12 +37,22 @@ export interface DriveInfo {
   format: string;
 }
 
+/** Result status reported by the host: distinguishes "no API key" from failure. */
+export type AIInsightStatus = "ok" | "unavailable" | "error";
+
+/** UI-side lifecycle of the insights panel. Never returns to "idle" until a new scan. */
+export type AIPanelStatus = "idle" | "loading" | "done" | "unavailable" | "error";
+
 export interface AIInsight {
   title: string;
   description: string;
   category: string;
   potentialSavingsGB: number;
   priority: string;
+  /** One imperative sentence with the concrete next step. */
+  action: string;
+  /** Folder path from the scan this insight refers to, openable in Explorer. */
+  path: string | null;
 }
 
 export interface ScanState {
@@ -62,5 +72,6 @@ export interface ScanState {
   error: string | null;
   elapsedMs: number;
   aiInsights: AIInsight[];
-  isLoadingAIInsights: boolean;
+  aiStatus: AIPanelStatus;
+  aiError: string | null;
 }

@@ -33,7 +33,8 @@ export const useStore = create<AppStore>((set) => ({
   error: null,
   elapsedMs: 0,
   aiInsights: [],
-  isLoadingAIInsights: false,
+  aiStatus: 'idle',
+  aiError: null,
 
   // Actions
   startScan: (path: string, excludes: string[] = []) => {
@@ -52,6 +53,8 @@ export const useStore = create<AppStore>((set) => ({
       byExtension: [],
       elapsedMs: 0,
       aiInsights: [],
+      aiStatus: 'idle',
+      aiError: null,
     });
 
     postMessage({
@@ -85,13 +88,15 @@ export const useStore = create<AppStore>((set) => ({
       topFolders: [],
       byExtension: [],
       aiInsights: [],
+      aiStatus: 'idle',
+      aiError: null,
       progress: { filesScanned: 0, dirsScanned: 0, bytesTotal: 0, filesPerSec: 0 },
     });
     postMessage({ type: 'GetDrives' }); // refresh free-space numbers
   },
 
   generateAIInsights: () => {
-    set({ isLoadingAIInsights: true });
+    set({ aiStatus: 'loading', aiError: null });
     postMessage({ type: 'GenerateAIInsights' });
   },
 
@@ -132,7 +137,6 @@ export const useStore = create<AppStore>((set) => ({
         set({
           isScanning: false,
           error: message.message,
-          isLoadingAIInsights: false,
         });
         break;
 
@@ -141,9 +145,12 @@ export const useStore = create<AppStore>((set) => ({
         break;
 
       case 'AIInsights':
+        // Terminal states only — the panel never falls back to 'idle', which is
+        // what previously caused the auto-generate effect to retry in a loop.
         set({
           aiInsights: message.insights,
-          isLoadingAIInsights: false,
+          aiStatus: message.status === 'ok' ? 'done' : message.status,
+          aiError: message.error ?? null,
         });
         break;
     }
@@ -207,27 +214,34 @@ if (!hasBridge() && typeof window !== 'undefined' && window.location.search.incl
       { extension: '.zip', bytes: gb(3.3), fileCount: 913 },
       { extension: '.png', bytes: gb(2.9), fileCount: 44120 },
     ],
+    aiStatus: 'done',
     aiInsights: [
       {
         title: 'Windows Installer cache is unusually large',
-        description: 'C:\\Windows\\Installer holds 38 GB of .msp/.msi patch files. Tools like PatchCleaner can safely remove orphaned patches.',
+        description: 'C:\\Windows\\Installer holds 38 GB of .msp/.msi patch files — 8% of everything scanned. Orphaned patches from superseded updates are safe to remove.',
         category: 'system',
         potentialSavingsGB: 20,
         priority: 'high',
+        action: 'Run PatchCleaner to detect and remove orphaned .msi/.msp patch files.',
+        path: 'C:\\Windows\\Installer',
       },
       {
         title: 'Virtual disk images take 33 GB',
-        description: 'Seven .vhdx files (likely WSL or Docker) account for 33 GB. Compacting unused distros can reclaim much of it.',
+        description: 'Seven .vhdx files (likely WSL or Docker) account for 33 GB. Virtual disks grow but never shrink on their own.',
         category: 'development',
         potentialSavingsGB: 15,
         priority: 'medium',
+        action: 'Compact WSL disks with "wsl --manage <distro> --set-sparse true" or Docker Desktop\'s "Clean / Purge data".',
+        path: null,
       },
       {
         title: 'Large video collection in user profile',
-        description: '21 GB of .mp4 files could be archived to external or cloud storage.',
+        description: '21 GB of .mp4 files sit in Videos. With only 17% drive space free, cold media is the fastest big win.',
         category: 'media',
         potentialSavingsGB: 21,
         priority: 'low',
+        action: 'Archive videos you rarely open to an external drive or cloud storage.',
+        path: 'C:\\Users\\Alden\\Videos',
       },
     ],
   });

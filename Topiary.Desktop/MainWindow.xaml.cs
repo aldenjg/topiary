@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     
     // Store scan results for AI analysis
     private readonly object _scanResultsLock = new();
+    private string _currentScanPath = string.Empty;
     private List<FolderStat> _currentTopFolders = new();
     private List<ExtStat> _currentByExtension = new();
     private ScanProgress _currentProgress = new(0, 0, 0);
@@ -272,6 +273,7 @@ public partial class MainWindow : Window
             // Store results for AI analysis
             lock (_scanResultsLock)
             {
+                _currentScanPath = path;
                 _currentTopFolders = batch.TopFolders.ToList();
                 _currentByExtension = batch.ByExtensionTopN.ToList();
                 _currentProgress = new ScanProgress(batch.FilesScanned, batch.DirsScanned, batch.BytesTotal);
@@ -348,16 +350,18 @@ public partial class MainWindow : Window
     {
         if (!_openAIService.IsAvailable)
         {
-            await PostWebMessage(new AIInsightsMessage(Array.Empty<AIInsightDto>()));
+            await PostWebMessage(new AIInsightsMessage("unavailable", Array.Empty<AIInsightDto>(), null));
             return;
         }
 
+        string scanPath;
         List<FolderStat> topFolders;
         List<ExtStat> byExtension;
         ScanProgress progress;
 
         lock (_scanResultsLock)
         {
+            scanPath = _currentScanPath;
             topFolders = _currentTopFolders.ToList();
             byExtension = _currentByExtension.ToList();
             progress = _currentProgress;
@@ -365,32 +369,50 @@ public partial class MainWindow : Window
 
         if (progress.FilesScanned == 0)
         {
-            await PostWebMessage(new AIInsightsMessage(Array.Empty<AIInsightDto>()));
+            await PostWebMessage(new AIInsightsMessage("error", Array.Empty<AIInsightDto>(), "No scan data available yet — run a scan first."));
             return;
+        }
+
+        long driveTotal = 0, driveFree = 0;
+        try
+        {
+            var root = Path.GetPathRoot(scanPath);
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                if (drive.IsReady)
+                {
+                    driveTotal = drive.TotalSize;
+                    driveFree = drive.TotalFreeSpace;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Drive info is best-effort context; insights work without it.
         }
 
         try
         {
-            var insights = await _openAIService.GenerateInsightsAsync(
-                topFolders,
-                byExtension,
-                progress,
-                CancellationToken.None);
+            var context = new AIAnalysisContext(scanPath, driveTotal, driveFree, topFolders, byExtension, progress);
+            var result = await _openAIService.GenerateInsightsAsync(context, CancellationToken.None);
 
-            var insightDtos = insights.Select(i => new AIInsightDto(
+            var insightDtos = result.Insights.Select(i => new AIInsightDto(
                 i.Title,
                 i.Description,
                 i.Category,
                 i.PotentialSavingsGB,
-                i.Priority
+                i.Priority,
+                i.Action,
+                i.Path
             )).ToArray();
 
-            await PostWebMessage(new AIInsightsMessage(insightDtos));
+            await PostWebMessage(new AIInsightsMessage(result.Status, insightDtos, result.Error));
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"AI insights error: {ex.Message}");
-            await PostWebMessage(new AIInsightsMessage(Array.Empty<AIInsightDto>()));
+            await PostWebMessage(new AIInsightsMessage("error", Array.Empty<AIInsightDto>(), ex.Message));
         }
     }
 
