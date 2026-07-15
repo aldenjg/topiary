@@ -8,15 +8,19 @@ interface AppStore extends ScanState {
   cancelScan: () => void;
   openPath: (path: string) => void;
   requestDrives: () => void;
+  requestApiKeyStatus: () => void;
+  browseForFolder: () => void;
+  dismissError: () => void;
   reset: () => void;
   generateAIInsights: () => void;
   setApiKey: (apiKey: string) => void;
+  clearApiKey: () => void;
 
   // Internal update methods
   handleMessage: (message: ToWebMessage) => void;
 }
 
-export const useStore = create<AppStore>((set) => ({
+export const useStore = create<AppStore>((set, get) => ({
   // Initial state
   isScanning: false,
   hasResults: false,
@@ -36,6 +40,8 @@ export const useStore = create<AppStore>((set) => ({
   aiInsights: [],
   aiStatus: 'idle',
   aiError: null,
+  hasApiKey: null,
+  apiKeySource: null,
 
   // Actions
   startScan: (path: string, excludes: string[] = []) => {
@@ -85,6 +91,19 @@ export const useStore = create<AppStore>((set) => ({
     postMessage({ type: 'GetDrives' });
   },
 
+  requestApiKeyStatus: () => {
+    postMessage({ type: 'GetApiKeyStatus' });
+  },
+
+  browseForFolder: () => {
+    // Host shows a native folder dialog and answers with FolderPicked.
+    postMessage({ type: 'BrowseForFolder' });
+  },
+
+  dismissError: () => {
+    set({ error: null });
+  },
+
   reset: () => {
     set({
       isScanning: false,
@@ -109,9 +128,14 @@ export const useStore = create<AppStore>((set) => ({
   },
 
   setApiKey: (apiKey: string) => {
-    // The host answers with ApiKeyStatus, which kicks off generation.
-    set({ aiStatus: 'loading', aiError: null });
+    // The host stores the key and answers with ApiKeyStatus. If the insights
+    // panel is currently waiting on a key, that reply resumes generation.
     postMessage({ type: 'SetApiKey', apiKey });
+  },
+
+  clearApiKey: () => {
+    // A blank key removes the stored one; host confirms via ApiKeyStatus.
+    postMessage({ type: 'SetApiKey', apiKey: '' });
   },
 
   // Message handler
@@ -168,14 +192,21 @@ export const useStore = create<AppStore>((set) => ({
         });
         break;
 
-      case 'ApiKeyStatus':
-        if (message.hasKey) {
-          // Key saved — generate right away so a bad key surfaces immediately.
-          postMessage({ type: 'GenerateAIInsights' });
-          set({ aiStatus: 'loading', aiError: null });
-        } else {
-          set({ aiStatus: 'unavailable', aiError: null });
+      case 'ApiKeyStatus': {
+        const { hasResults, isScanning, aiStatus } = get();
+        set({ hasApiKey: message.hasKey, apiKeySource: message.source });
+        // A key arriving while the insights panel is waiting for one resumes
+        // generation. A key saved before any scan just sits ready — the panel's
+        // auto-generate effect picks it up after the next scan completes.
+        if (message.hasKey && hasResults && !isScanning && aiStatus === 'unavailable') {
+          get().generateAIInsights();
         }
+        break;
+      }
+
+      case 'FolderPicked':
+        // Native dialog result; null means the user cancelled.
+        if (message.path) get().startScan(message.path);
         break;
     }
   },
@@ -235,6 +266,8 @@ function demoSnapshot(): Partial<ScanState> {
       { extension: '.zip', bytes: gb(3.3), fileCount: 913 },
       { extension: '.png', bytes: gb(2.9), fileCount: 44120 },
     ],
+    hasApiKey: true,
+    apiKeySource: 'stored',
     aiStatus: 'done',
     aiInsights: [
       {

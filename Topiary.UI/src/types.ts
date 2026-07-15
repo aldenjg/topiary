@@ -7,7 +7,9 @@ export type FromWebMessage =
   | { type: "DrillDown"; path: string }
   | { type: "GetDrives" }
   | { type: "GenerateAIInsights" }
-  | { type: "SetApiKey"; apiKey: string };
+  | { type: "SetApiKey"; apiKey: string }
+  | { type: "GetApiKeyStatus" }
+  | { type: "BrowseForFolder" };
 
 export type ToWebMessage =
   | { type: "ScanStarted"; path: string; engine: string }
@@ -17,7 +19,8 @@ export type ToWebMessage =
   | { type: "ScanError"; message: string }
   | { type: "Drives"; drives: DriveInfo[] }
   | { type: "AIInsights"; status: AIInsightStatus; insights: AIInsight[]; error: string | null }
-  | { type: "ApiKeyStatus"; hasKey: boolean };
+  | { type: "ApiKeyStatus"; hasKey: boolean; source: ApiKeySource }
+  | { type: "FolderPicked"; path: string | null };
 
 export interface FolderStat {
   path: string;
@@ -41,6 +44,9 @@ export interface DriveInfo {
 
 /** Result status reported by the host: distinguishes "no API key" from failure. */
 export type AIInsightStatus = "ok" | "unavailable" | "error";
+
+/** Where the host's active OpenAI key comes from. Saved-in-app keys beat the env var. */
+export type ApiKeySource = "stored" | "environment" | "none";
 
 /** UI-side lifecycle of the insights panel. Never returns to "idle" until a new scan. */
 export type AIPanelStatus = "idle" | "loading" | "done" | "unavailable" | "error";
@@ -76,4 +82,8 @@ export interface ScanState {
   aiInsights: AIInsight[];
   aiStatus: AIPanelStatus;
   aiError: string | null;
+  /** Whether the host has an OpenAI key available; null until reported. */
+  hasApiKey: boolean | null;
+  /** Source of the active key; null until reported. */
+  apiKeySource: ApiKeySource | null;
 }

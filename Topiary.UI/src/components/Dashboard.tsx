@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { TreePine, HardDrive, Play, AlertCircle, Zap, FolderSearch, RotateCcw, FlaskConical } from 'lucide-react';
+import { TreePine, HardDrive, Play, AlertCircle, Zap, FolderSearch, RotateCcw, FlaskConical, Settings, FolderOpen, X } from 'lucide-react';
 import { useStore } from '../store';
 import { formatBytes, hasBridge } from '../utils';
 import { StorageOverview } from './StorageOverview';
@@ -7,14 +7,17 @@ import { FolderList } from './FolderList';
 import { TypeList } from './TypeList';
 import { StatTiles } from './StatTiles';
 import { AIInsights } from './AIInsights';
+import { SettingsDialog } from './SettingsDialog';
 
 export function Dashboard() {
-  const { isScanning, hasResults, scanEngine, drives, error, startScan, requestDrives, reset } = useStore();
+  const { isScanning, hasResults, scanEngine, drives, error, startScan, requestDrives, requestApiKeyStatus, reset, dismissError } = useStore();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const showResults = isScanning || hasResults;
 
   useEffect(() => {
     requestDrives();
-  }, [requestDrives]);
+    requestApiKeyStatus();
+  }, [requestDrives, requestApiKeyStatus]);
 
   return (
     <div className="min-h-screen">
@@ -48,14 +51,31 @@ export function Dashboard() {
               New scan
             </button>
           )}
+          <button
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Settings"
+            title="Settings"
+            className="rounded-full border border-hairline p-1.5 text-ink-secondary transition-colors hover:bg-raised hover:text-ink"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
         </div>
       </header>
+
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <main className="mx-auto max-w-5xl space-y-4 px-6 pb-16">
         {error && (
           <div className="flex items-center gap-2.5 rounded-xl border border-critical/30 bg-critical/10 px-4 py-3 text-sm">
             <AlertCircle className="h-4 w-4 shrink-0 text-critical" />
-            <span className="text-ink-secondary">{error}</span>
+            <span className="flex-1 text-ink-secondary">{error}</span>
+            <button
+              onClick={dismissError}
+              aria-label="Dismiss error"
+              className="rounded-md p-1 text-ink-muted transition-colors hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 
@@ -84,6 +104,7 @@ function EmptyState({
   drives: ReturnType<typeof useStore.getState>['drives'];
   onScan: (path: string) => void;
 }) {
+  const browseForFolder = useStore((s) => s.browseForFolder);
   const [customPath, setCustomPath] = useState('');
 
   return (
@@ -149,6 +170,17 @@ function EmptyState({
           if (customPath.trim()) onScan(customPath.trim());
         }}
       >
+        {hasBridge() && (
+          <button
+            type="button"
+            onClick={browseForFolder}
+            title="Browse for a folder"
+            className="flex shrink-0 items-center gap-2 rounded-lg border border-hairline bg-surface px-3.5 py-2.5 text-sm text-ink-secondary transition-colors hover:border-accent/40 hover:bg-raised"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            Browse…
+          </button>
+        )}
         <input
           type="text"
           value={customPath}

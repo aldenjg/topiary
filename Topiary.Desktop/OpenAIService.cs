@@ -32,12 +32,20 @@ public sealed class OpenAIService
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
     }
 
-    // Environment variable wins (developer override); otherwise the key the
-    // user saved in-app, held DPAPI-encrypted on disk by SettingsService.
+    // The key saved in-app wins — the user chose it explicitly. The
+    // OPENAI_API_KEY environment variable is only a fallback so developers can
+    // run without saving a key; a stale env var must never shadow a key the
+    // user just entered.
     private string? ApiKey =>
-        !string.IsNullOrWhiteSpace(_envApiKey) ? _envApiKey : _storedApiKey;
+        !string.IsNullOrWhiteSpace(_storedApiKey) ? _storedApiKey : _envApiKey;
 
     public bool IsAvailable => !string.IsNullOrWhiteSpace(ApiKey);
+
+    /// <summary>Where the active key comes from: "stored", "environment", or "none".</summary>
+    public string KeySource =>
+        !string.IsNullOrWhiteSpace(_storedApiKey) ? "stored"
+        : !string.IsNullOrWhiteSpace(_envApiKey) ? "environment"
+        : "none";
 
     /// <summary>Swaps the user-saved key at runtime (null/blank clears it).</summary>
     public void UpdateStoredApiKey(string? apiKey)

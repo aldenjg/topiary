@@ -39,6 +39,43 @@ public class MessageContractTests
     }
 
     [Fact]
+    public void GetApiKeyStatus_DeserializesFromWebPayload()
+    {
+        const string json = """{ "type": "GetApiKeyStatus" }""";
+
+        var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
+
+        Assert.IsType<GetApiKeyStatusMessage>(message);
+    }
+
+    [Fact]
+    public void BrowseForFolder_DeserializesFromWebPayload()
+    {
+        const string json = """{ "type": "BrowseForFolder" }""";
+
+        var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
+
+        Assert.IsType<BrowseForFolderMessage>(message);
+    }
+
+    [Fact]
+    public void FolderPicked_SerializesWithDiscriminatorAndNullablePath()
+    {
+        var json = JsonSerializer.Serialize<ToWebMessage>(new FolderPickedMessage(@"D:\Games"), Options);
+        using (var doc = JsonDocument.Parse(json))
+        {
+            Assert.Equal("FolderPicked", doc.RootElement.GetProperty("type").GetString());
+            Assert.Equal(@"D:\Games", doc.RootElement.GetProperty("path").GetString());
+        }
+
+        var cancelled = JsonSerializer.Serialize<ToWebMessage>(new FolderPickedMessage(null), Options);
+        using (var doc = JsonDocument.Parse(cancelled))
+        {
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("path").ValueKind);
+        }
+    }
+
+    [Fact]
     public void UnknownType_ThrowsInsteadOfSilentlyMisrouting()
     {
         const string json = """{ "type": "NotARealMessage" }""";
@@ -67,13 +104,14 @@ public class MessageContractTests
     }
 
     [Fact]
-    public void ApiKeyStatus_SerializesWithDiscriminator()
+    public void ApiKeyStatus_SerializesWithDiscriminatorAndSource()
     {
-        var json = JsonSerializer.Serialize<ToWebMessage>(new ApiKeyStatusMessage(true), Options);
+        var json = JsonSerializer.Serialize<ToWebMessage>(new ApiKeyStatusMessage(true, "stored"), Options);
 
         using var doc = JsonDocument.Parse(json);
         Assert.Equal("ApiKeyStatus", doc.RootElement.GetProperty("type").GetString());
         Assert.True(doc.RootElement.GetProperty("hasKey").GetBoolean());
+        Assert.Equal("stored", doc.RootElement.GetProperty("source").GetString());
     }
 
     [Fact]

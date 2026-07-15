@@ -132,6 +132,7 @@ export function AIInsights() {
 function ApiKeyForm() {
   const setApiKey = useStore((s) => s.setApiKey);
   const [key, setKey] = useState('');
+  const [saving, setSaving] = useState(false);
 
   return (
     <div className="mx-auto max-w-md py-5">
@@ -143,7 +144,9 @@ function ApiKeyForm() {
         className="mt-3 flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (key.trim()) setApiKey(key.trim());
+          if (!key.trim() || saving) return;
+          setApiKey(key.trim());
+          setSaving(true); // host confirms via ApiKeyStatus, which resumes generation
         }}
       >
         <input
@@ -156,16 +159,16 @@ function ApiKeyForm() {
         />
         <button
           type="submit"
-          disabled={!key.trim()}
+          disabled={!key.trim() || saving}
           className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
         >
-          Save
+          {saving ? 'Saving…' : 'Save'}
         </button>
       </form>
       <p className="mt-2.5 flex items-start gap-1.5 text-xs text-ink-muted">
         <Lock className="mt-0.5 h-3 w-3 shrink-0" />
         Stored encrypted on this PC (Windows DPAPI, tied to your Windows account) and only ever sent to OpenAI.
-        Get a key at platform.openai.com.
+        Get a key at platform.openai.com, or manage it anytime from Settings in the top-right corner.
       </p>
     </div>
   );

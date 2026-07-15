@@ -179,7 +179,26 @@ public partial class MainWindow : Window
             case SetApiKeyMessage setKey:
                 await SetApiKey(setKey.apiKey);
                 break;
+            case GetApiKeyStatusMessage:
+                await PostWebMessage(new ApiKeyStatusMessage(_openAIService.IsAvailable, _openAIService.KeySource));
+                break;
+            case BrowseForFolderMessage:
+                await BrowseForFolder();
+                break;
         }
+    }
+
+    private async Task BrowseForFolder()
+    {
+        // WebMessageReceived fires on the dispatcher thread, so the modal
+        // dialog can be shown directly.
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Choose a folder to scan"
+        };
+
+        var picked = dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+        await PostWebMessage(new FolderPickedMessage(picked));
     }
 
     private async Task SetApiKey(string apiKey)
@@ -188,7 +207,7 @@ public partial class MainWindow : Window
         {
             _settingsService.SaveApiKey(apiKey);
             _openAIService.UpdateStoredApiKey(apiKey);
-            await PostWebMessage(new ApiKeyStatusMessage(_openAIService.IsAvailable));
+            await PostWebMessage(new ApiKeyStatusMessage(_openAIService.IsAvailable, _openAIService.KeySource));
         }
         catch (Exception ex)
         {
