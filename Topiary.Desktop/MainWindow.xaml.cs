@@ -9,31 +9,24 @@ namespace Topiary.Desktop;
 
 public partial class MainWindow : Window
 {
-    private readonly IScanEngine _walkerEngine;
-    private readonly IScanEngine _mftEngine;
     private readonly SettingsService _settingsService;
     private readonly OpenAIService _openAIService;
-    private CancellationTokenSource? _scanCancellation;
     private readonly Timer _progressTimer;
-    private readonly object _statsLock = new();
-    private long _lastFilesScanned;
-    private long _lastDirsScanned;
-    private long _lastBytesTotal;
-    private DateTime _scanStartTime = DateTime.UtcNow;
     private readonly JsonSerializerOptions _jsonOptions;
-    
-    // Store scan results for AI analysis
-    private readonly object _scanResultsLock = new();
-    private string _currentScanPath = string.Empty;
-    private List<FolderStat> _currentTopFolders = new();
-    private List<ExtStat> _currentByExtension = new();
-    private ScanProgress _currentProgress = new(0, 0, 0);
+
+    /// <summary>
+    /// The one scan whose messages count. Everything the host emits carries this
+    /// id, and every request from the UI is checked against it, so a batch or an
+    /// AI answer from a cancelled scan can never land in a newer one's results.
+    /// </summary>
+    private ScanSession? _activeScan;
+
+    private AiRequest? _activeAiRequest;
+    private bool _uiConnected;
 
     public MainWindow()
     {
         InitializeComponent();
-        _walkerEngine = new Win32WalkerEngine();
-        _mftEngine = new MftScanEngine();
         _settingsService = new SettingsService();
         _openAIService = new OpenAIService(_settingsService.LoadApiKey());
         _progressTimer = new Timer(UpdateProgress, null, Timeout.Infinite, Timeout.Infinite);
@@ -49,95 +42,167 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        await InitializeWebView();
+        try
+        {
+            await InitializeWebView();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Error("WebView2 initialisation failed", ex);
+            MessageBox.Show(
+                "Topiary could not start its display component (WebView2).\n\n" +
+                $"{ex.Message}\n\nInstalling the Microsoft Edge WebView2 Runtime usually fixes this.",
+                "Topiary", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
+
+    // -----------------------------------------------------------------
+    // WebView setup and hardening
+    // -----------------------------------------------------------------
 
     private async Task InitializeWebView()
     {
-        var env = await CoreWebView2Environment.CreateAsync();
+        // WebView2 defaults its user-data folder to the directory holding the
+        // executable. Installed builds live in Program Files and run unelevated, so
+        // that default is not writable and initialisation fails outright. A
+        // per-user location is both writable and correct for a per-user cache.
+        var userDataFolder = Path.Combine(Diagnostics.DataDirectory, "WebView2");
+        Directory.CreateDirectory(userDataFolder);
+
+        var env = await CoreWebView2Environment.CreateAsync(
+            browserExecutableFolder: null,
+            userDataFolder: userDataFolder);
         await WebView.EnsureCoreWebView2Async(env);
 
-        // Set up message handler
-        WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        var core = WebView.CoreWebView2;
+        HardenWebView(core);
 
-        // Find the UI directory
-        var uiDir = Path.Combine(AppContext.BaseDirectory, "ui");
+        core.WebMessageReceived += OnWebMessageReceived;
+        core.NavigationStarting += OnNavigationStarting;
+        core.FrameNavigationStarting += OnNavigationStarting;
+        core.NewWindowRequested += OnNewWindowRequested;
 
-        if (!Directory.Exists(uiDir))
+        var uiDir = FindUiDirectory();
+        if (uiDir is null)
         {
-            // Development mode - try multiple possible UI locations
-            var possiblePaths = new[]
-            {
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "Topiary.UI", "dist"),
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "Topiary.UI", "dist"),
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", "Topiary.UI", "dist"),
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", "..", "Topiary.UI", "dist"),
-                Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "Topiary.UI", "dist"))
-            };
-
-            foreach (var sourcePath in possiblePaths)
-            {
-                var fullPath = Path.GetFullPath(sourcePath);
-                if (Directory.Exists(fullPath) && File.Exists(Path.Combine(fullPath, "index.html")))
-                {
-                    uiDir = fullPath;
-                    break;
-                }
-            }
-
-            if (!Directory.Exists(uiDir) || !File.Exists(Path.Combine(uiDir, "index.html")))
-            {
-                // Create a simple fallback HTML
-                var fallbackHtml = @"<!DOCTYPE html>
-<html>
-<head>
-    <title>Topiary</title>
-    <style>
-        body { font-family: system-ui; padding: 2rem; background: #1a1a1a; color: white; }
-        .message { background: #333; padding: 1rem; border-radius: 8px; }
-    </style>
-</head>
-<body>
-    <div class='message'>
-        <h1>Topiary</h1>
-        <p>UI not found. Please build the React UI first:</p>
-        <pre>cd Topiary.UI && npm run build</pre>
-    </div>
-</body>
-</html>";
-                var tempPath = Path.Combine(Path.GetTempPath(), "topiary-fallback.html");
-                await File.WriteAllTextAsync(tempPath, fallbackHtml);
-                
-                // Use virtual host mapping for fallback too
-                var tempDir = Path.GetDirectoryName(tempPath)!;
-                WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                    "topiary-fallback.local",
-                    tempDir,
-                    CoreWebView2HostResourceAccessKind.Allow);
-                WebView.CoreWebView2.Navigate("https://topiary-fallback.local/topiary-fallback.html");
-                return;
-            }
+            await ShowUiMissingPage(core);
+            return;
         }
 
-        // Get absolute path
-        uiDir = Path.GetFullPath(uiDir);
-        
-        // Use virtual host mapping to avoid CORS issues
-        // This maps a virtual hostname to the local folder, allowing files to be served
-        // through HTTP-like protocol without CORS restrictions
-        const string virtualHost = "app.topiary.local";
-        WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
-            virtualHost,
+        core.SetVirtualHostNameToFolderMapping(
+            WebViewSecurity.VirtualHost,
             uiDir,
             CoreWebView2HostResourceAccessKind.Allow);
 
-        // Navigate to the virtual host URL
-        System.Diagnostics.Debug.WriteLine($"Loading UI from: {uiDir} via {virtualHost}");
-        WebView.CoreWebView2.Navigate($"https://{virtualHost}/index.html");
+        Diagnostics.Log.Info($"Loading UI from {uiDir} via {WebViewSecurity.VirtualHost}");
+        core.Navigate($"{WebViewSecurity.AppOrigin}/index.html");
     }
+
+    private static void HardenWebView(CoreWebView2 core)
+    {
+        var settings = core.Settings;
+
+        // The page is a local application document, not a web browser tab.
+        settings.AreDefaultContextMenusEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.AreHostObjectsAllowed = false;      // the JSON bridge is the only channel
+        settings.IsPasswordAutosaveEnabled = false;  // the API key must never reach a password store
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsSwipeNavigationEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = false;
+#if DEBUG
+        settings.AreDevToolsEnabled = true;
+#else
+        settings.AreDevToolsEnabled = false;
+#endif
+    }
+
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (WebViewSecurity.IsAllowedNavigation(e.Uri))
+            return;
+
+        // Refusing to leave our own origin is what keeps a compromised or
+        // redirected page from becoming a foothold in the host process.
+        Diagnostics.Log.Warn($"Blocked navigation to an untrusted URI: {e.Uri}");
+        e.Cancel = true;
+    }
+
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        Diagnostics.Log.Warn($"Blocked new-window request for: {e.Uri}");
+        e.Handled = true; // never spawn a browser window from inside the app
+    }
+
+    private static string? FindUiDirectory()
+    {
+        var candidates = new List<string> { Path.Combine(AppContext.BaseDirectory, "ui") };
+
+        // Development: the Vite build output, relative to the running binary.
+        var probe = AppContext.BaseDirectory;
+        for (var i = 0; i < 6 && probe is not null; i++)
+        {
+            candidates.Add(Path.Combine(probe, "Topiary.UI", "dist"));
+            probe = Path.GetDirectoryName(probe.TrimEnd(Path.DirectorySeparatorChar));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var full = Path.GetFullPath(candidate);
+            if (File.Exists(Path.Combine(full, "index.html")))
+                return full;
+        }
+
+        return null;
+    }
+
+    private static async Task ShowUiMissingPage(CoreWebView2 core)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "topiary-fallback");
+        Directory.CreateDirectory(directory);
+        var page = Path.Combine(directory, "index.html");
+
+        await File.WriteAllTextAsync(page, """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>Topiary</title>
+            <style>
+              body { font-family: system-ui; padding: 2rem; background: #16171a; color: #e8e8ea; }
+              .card { background: #1e1f23; padding: 1.25rem 1.5rem; border-radius: 12px; max-width: 40rem; }
+              code { background: #2a2b30; padding: .15rem .4rem; border-radius: 4px; }
+            </style></head>
+            <body><div class="card">
+              <h1>Topiary</h1>
+              <p>The user interface has not been built yet. From the repository root run:</p>
+              <p><code>cd Topiary.UI &amp;&amp; npm ci &amp;&amp; npm run build</code></p>
+              <p>then start the app again.</p>
+            </div></body></html>
+            """);
+
+        core.SetVirtualHostNameToFolderMapping(
+            WebViewSecurity.FallbackHost, directory, CoreWebView2HostResourceAccessKind.Allow);
+        core.Navigate($"https://{WebViewSecurity.FallbackHost}/index.html");
+    }
+
+    // -----------------------------------------------------------------
+    // Message dispatch
+    // -----------------------------------------------------------------
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!WebViewSecurity.IsTrustedMessageSource(e.Source))
+        {
+            Diagnostics.Log.Warn($"Dropped a web message from an untrusted source: {e.Source}");
+            return;
+        }
+
+        if (!_uiConnected)
+        {
+            // Recorded once: a support bundle should make it obvious whether the UI
+            // ever loaded, or whether the window came up empty.
+            _uiConnected = true;
+            Diagnostics.Log.Info($"UI connected from {e.Source}");
+        }
+
         try
         {
             // The UI posts JSON objects; WebMessageAsJson handles both objects and strings.
@@ -150,7 +215,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            await PostWebMessage(new ScanErrorMessage($"Message handling error: {ex.Message}"));
+            Diagnostics.Log.Error("Web message handling failed", ex);
+            await PostWebMessage(new ScanErrorMessage($"Message handling error: {ex.Message}", terminal: false));
         }
     }
 
@@ -159,22 +225,28 @@ public partial class MainWindow : Window
         switch (message)
         {
             case StartScanMessage start:
-                await StartScan(start.path, start.excludes);
+                await StartScan(start.path, start.excludes ?? Array.Empty<string>(), start.mode);
                 break;
-            case CancelScanMessage:
-                CancelScan();
+            case CancelScanMessage cancel:
+                CancelScan(cancel.scanId);
                 break;
             case OpenPathMessage open:
                 OpenPath(open.path);
                 break;
             case DrillDownMessage drill:
-                // TODO: Implement drill-down functionality
+                await DrillDown(drill.scanId, drill.requestId, drill.path);
                 break;
             case GetDrivesMessage:
                 await SendDrives();
                 break;
-            case GenerateAIInsightsMessage:
-                await GenerateAIInsights();
+            case GenerateAIInsightsMessage generate:
+                await GenerateAIInsights(generate.scanId, generate.requestId);
+                break;
+            case GetAIPreviewMessage preview:
+                await SendAIPreview(preview.scanId);
+                break;
+            case SetAIConsentMessage consent:
+                await SetAIConsent(consent.enabled);
                 break;
             case SetApiKeyMessage setKey:
                 await SetApiKey(setKey.apiKey);
@@ -185,18 +257,388 @@ public partial class MainWindow : Window
             case BrowseForFolderMessage:
                 await BrowseForFolder();
                 break;
+            case GetAppInfoMessage:
+                await SendAppInfo();
+                break;
+            case ExportDiagnosticsMessage:
+                await ExportDiagnostics();
+                break;
         }
     }
+
+    // -----------------------------------------------------------------
+    // Scanning
+    // -----------------------------------------------------------------
+
+    private async Task StartScan(string path, string[] excludes, string? mode)
+    {
+        path = (path ?? string.Empty).Trim().Trim('"');
+        if (path.Length == 2 && path[1] == ':')
+            path += "\\"; // "C:" refers to the drive's current directory; the user means the root
+
+        if (!Directory.Exists(path))
+        {
+            await PostWebMessage(new ScanErrorMessage($"Path not found or not accessible: {path}"));
+            return;
+        }
+
+        CancelScan(null);       // stop whatever was running
+        CancelAiRequest();      // and any suggestion still in flight for it
+
+        var session = new ScanSession(path);
+        _activeScan = session;
+
+        var wantsFastScan = string.Equals(mode, "fast", StringComparison.OrdinalIgnoreCase);
+        Diagnostics.Log.Info($"Scan {session.Id} starting: {path} (mode: {(wantsFastScan ? "fast" : "standard")})");
+
+        try
+        {
+            if (wantsFastScan)
+            {
+                try
+                {
+                    await RunFastScan(session, excludes);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (ElevationDeclinedException)
+                {
+                    await PostWebMessage(new ScanErrorMessage(
+                        "Administrator rights were declined, so Topiary used the standard scan instead.",
+                        session.Id, terminal: false));
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log.Warn($"Fast scan failed for {path}; falling back to the standard walker.", ex);
+                    await PostWebMessage(new ScanErrorMessage(
+                        $"The fast scan could not run ({ex.Message}). Topiary used the standard scan instead.",
+                        session.Id, terminal: false));
+                }
+            }
+
+            await RunScan(session, new Win32WalkerEngine(), excludes,
+                engineName: "Standard scan", detail: "Directory walk (no administrator rights needed)");
+        }
+        catch (OperationCanceledException)
+        {
+            Diagnostics.Log.Info($"Scan {session.Id} cancelled.");
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            await PostWebMessage(new ScanErrorMessage(ex.Message, session.Id));
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Error($"Scan {session.Id} failed", ex);
+            await PostWebMessage(new ScanErrorMessage($"Scan error: {ex.Message}", session.Id));
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeScan, session))
+                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            session.Cancellation.Dispose();
+        }
+    }
+
+    private async Task RunFastScan(ScanSession session, string[] excludes)
+    {
+        if (ElevatedScan.IsCurrentProcessElevated())
+        {
+            // Already elevated (the user started Topiary as administrator): no
+            // second process and no extra prompt needed.
+            await RunScan(session, new MftScanEngine(), excludes,
+                engineName: "Fast scan", detail: "NTFS master file table, read in this process");
+            return;
+        }
+
+        await RunScan(session, new ElevatedScan.Engine(), excludes,
+            engineName: "Fast scan", detail: "NTFS master file table, read by an elevated helper process");
+    }
+
+    private async Task RunScan(
+        ScanSession session,
+        IScanEngine engine,
+        string[] excludes,
+        string engineName,
+        string detail)
+    {
+        session.Reset(engineName);
+        await PostWebMessage(new ScanStartedMessage(session.Id, session.Path, engineName, detail));
+
+        var request = new ScanRequest(session.Path, excludes);
+        var stopwatch = Stopwatch.StartNew();
+
+        _progressTimer.Change(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+
+        await foreach (var batch in engine.ScanAsync(request, session.Cancellation.Token))
+        {
+            if (!ReferenceEquals(_activeScan, session))
+                return; // a newer scan took over while this one was streaming
+
+            session.Update(batch);
+
+            await PostWebMessage(new ScanBatchMessage(
+                session.Id,
+                batch.TopFolders.Select(ToDto).ToArray(),
+                batch.ByExtensionTopN.Select(ToDto).ToArray(),
+                batch.LargestFiles.Select(ToDto).ToArray(),
+                ToDto(batch.Coverage),
+                batch.Timestamp.ToString("O")));
+        }
+
+        stopwatch.Stop();
+        session.ElapsedMs = stopwatch.ElapsedMilliseconds;
+
+        if (!ReferenceEquals(_activeScan, session))
+            return;
+
+        // Send exact final numbers before completing, so the summary matches the last batch.
+        var elapsedSec = (DateTime.UtcNow - session.StartedUtc).TotalSeconds;
+        await PostWebMessage(new ScanProgressMessage(
+            session.Id, session.Files, session.Dirs, session.Bytes, session.Allocated,
+            elapsedSec > 0 ? session.Files / elapsedSec : 0));
+        await PostWebMessage(new ScanCompleteMessage(session.Id, stopwatch.ElapsedMilliseconds, ToDto(session.Coverage)));
+
+        Diagnostics.Log.Info(
+            $"Scan {session.Id} complete via {engineName}: {session.Files:N0} files, " +
+            $"{session.Bytes:N0} logical bytes, {session.Allocated:N0} allocated bytes in {stopwatch.ElapsedMilliseconds} ms. " +
+            $"Coverage {session.Coverage.Describe()}");
+    }
+
+    private void CancelScan(string? scanId)
+    {
+        var session = _activeScan;
+        if (session is null)
+            return;
+        if (scanId is not null && !string.Equals(scanId, session.Id, StringComparison.Ordinal))
+            return; // a stale Stop click for a scan that already ended
+
+        _activeScan = null;
+        try { session.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { /* scan already finished */ }
+        _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void UpdateProgress(object? state)
+    {
+        var session = _activeScan;
+        if (session is null)
+            return;
+
+        var elapsedSec = (DateTime.UtcNow - session.StartedUtc).TotalSeconds;
+        var filesPerSec = elapsedSec > 0.2 ? session.Files / elapsedSec : 0;
+        _ = PostWebMessage(new ScanProgressMessage(
+            session.Id, session.Files, session.Dirs, session.Bytes, session.Allocated, filesPerSec));
+    }
+
+    // -----------------------------------------------------------------
+    // Drill-down
+    // -----------------------------------------------------------------
+
+    private async Task DrillDown(string? scanId, string? requestId, string path)
+    {
+        var session = _activeScan;
+        if (session is null || (scanId is not null && !string.Equals(scanId, session.Id, StringComparison.Ordinal)))
+        {
+            Diagnostics.Log.Warn($"Ignored a drill-down request for scan {scanId}, which is no longer active.");
+            return;
+        }
+
+        // Reading a directory is filesystem work; it does not belong on the UI thread.
+        var listing = await Task.Run(() => DirectoryExplorer.List(path, session.Index));
+
+        if (!ReferenceEquals(_activeScan, session))
+            return;
+
+        await PostWebMessage(new DirectoryListingMessage(
+            session.Id,
+            requestId ?? string.Empty,
+            listing.Path,
+            listing.ParentPath,
+            listing.Folders.Select(ToDto).ToArray(),
+            listing.Files.Select(ToDto).ToArray(),
+            listing.DirectFileBytes,
+            listing.TruncatedEntries,
+            listing.Error));
+    }
+
+    // -----------------------------------------------------------------
+    // AI insights
+    // -----------------------------------------------------------------
+
+    private async Task GenerateAIInsights(string? scanId, string? requestId)
+    {
+        var session = _activeScan;
+        requestId ??= Guid.NewGuid().ToString("N");
+
+        if (session is null || (scanId is not null && !string.Equals(scanId, session.Id, StringComparison.Ordinal)))
+        {
+            Diagnostics.Log.Warn($"Ignored an AI request for scan {scanId}, which is no longer active.");
+            return;
+        }
+
+        if (!_settingsService.LoadAIConsent())
+        {
+            await PostAiResult(session.Id, requestId, "consent-required", Array.Empty<AIInsightDto>(), null);
+            return;
+        }
+
+        if (!_openAIService.IsAvailable)
+        {
+            await PostAiResult(session.Id, requestId, "unavailable", Array.Empty<AIInsightDto>(), null);
+            return;
+        }
+
+        if (session.Files == 0)
+        {
+            await PostAiResult(session.Id, requestId, "error", Array.Empty<AIInsightDto>(),
+                "No scan data available yet — run a scan first.");
+            return;
+        }
+
+        CancelAiRequest();
+        var request = new AiRequest(session.Id, requestId);
+        _activeAiRequest = request;
+
+        try
+        {
+            var context = BuildAnalysisContext(session);
+            var result = await _openAIService.GenerateInsightsAsync(context, request.Cancellation.Token);
+
+            if (!request.IsStillCurrent(_activeAiRequest, _activeScan?.Id))
+            {
+                Diagnostics.Log.Info($"Discarded a stale AI result for scan {request.ScanId}.");
+                return;
+            }
+
+            var insights = result.Insights
+                .Select(i => new AIInsightDto(i.Title, i.Description, i.Category, i.PotentialSavingsGB, i.Priority, i.Action, i.Path))
+                .ToArray();
+
+            await PostAiResult(request.ScanId, request.RequestId, result.Status, insights, result.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            // Only a deliberate cancellation reaches here — a request timeout comes
+            // back as a failed result, not an exception. Whoever cancelled is
+            // responsible for telling the UI what state it is now in.
+            Diagnostics.Log.Info($"AI request {request.RequestId} was cancelled.");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Error("AI insight generation failed", ex);
+            if (request.IsStillCurrent(_activeAiRequest, _activeScan?.Id))
+                await PostAiResult(request.ScanId, request.RequestId, "error", Array.Empty<AIInsightDto>(), ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeAiRequest, request))
+                _activeAiRequest = null;
+            request.Cancellation.Dispose();
+        }
+    }
+
+    private async Task SendAIPreview(string? scanId)
+    {
+        var session = _activeScan;
+        if (session is null || (scanId is not null && !string.Equals(scanId, session.Id, StringComparison.Ordinal)))
+            return;
+
+        var payload = OpenAIService.BuildAnalysisInput(BuildAnalysisContext(session));
+        await PostWebMessage(new AIPreviewMessage(
+            session.Id, _openAIService.Endpoint, _openAIService.Model, payload));
+    }
+
+    private async Task SetAIConsent(bool enabled)
+    {
+        try
+        {
+            _settingsService.SaveAIConsent(enabled);
+            Diagnostics.Log.Info($"AI consent set to {enabled}.");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Error("Could not persist the AI consent setting", ex);
+            await PostWebMessage(new ScanErrorMessage($"Could not save that preference: {ex.Message}", terminal: false));
+        }
+
+        if (!enabled)
+        {
+            // Withdrawing consent mid-request has to leave the panel in a usable
+            // state, not stuck loading an answer that was just cancelled.
+            var cancelled = CancelAiRequest();
+            if (cancelled is not null)
+            {
+                await PostAiResult(
+                    cancelled.ScanId, cancelled.RequestId, "consent-required", Array.Empty<AIInsightDto>(), null);
+            }
+        }
+
+        await PostWebMessage(new AIConsentStatusMessage(_settingsService.LoadAIConsent()));
+    }
+
+    /// <summary>
+    /// Cancels any AI request in flight and returns it, so the caller can tell the
+    /// UI how it ended. A cancelled request sends no result of its own, so without
+    /// this the panel would keep showing a spinner for an answer that will never come.
+    /// </summary>
+    private AiRequest? CancelAiRequest()
+    {
+        var request = _activeAiRequest;
+        _activeAiRequest = null;
+        if (request is null)
+            return null;
+        try { request.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { /* already finished */ }
+        return request;
+    }
+
+    private AIAnalysisContext BuildAnalysisContext(ScanSession session)
+    {
+        long driveTotal = 0, driveFree = 0;
+        try
+        {
+            var root = Path.GetPathRoot(session.Path);
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                if (drive.IsReady)
+                {
+                    driveTotal = drive.TotalSize;
+                    driveFree = drive.TotalFreeSpace;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Warn("Drive capacity is unavailable; continuing without it.", ex);
+        }
+
+        return new AIAnalysisContext(
+            session.Path,
+            driveTotal,
+            driveFree,
+            session.TopFolders,
+            session.ByExtension,
+            new ScanProgress(session.Files, session.Dirs, session.Bytes, session.Allocated),
+            session.Coverage);
+    }
+
+    private Task PostAiResult(string scanId, string requestId, string status, AIInsightDto[] insights, string? error) =>
+        PostWebMessage(new AIInsightsMessage(status, insights, error, scanId, requestId));
+
+    // -----------------------------------------------------------------
+    // Everything else the UI asks for
+    // -----------------------------------------------------------------
 
     private async Task BrowseForFolder()
     {
         // WebMessageReceived fires on the dispatcher thread, so the modal
         // dialog can be shown directly.
-        var dialog = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = "Choose a folder to scan"
-        };
-
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose a folder to scan" };
         var picked = dialog.ShowDialog(this) == true ? dialog.FolderName : null;
         await PostWebMessage(new FolderPickedMessage(picked));
     }
@@ -211,7 +653,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            await PostWebMessage(new ScanErrorMessage($"Failed to save API key: {ex.Message}"));
+            Diagnostics.Log.Error("Could not save the API key", ex);
+            await PostWebMessage(new ScanErrorMessage($"Failed to save API key: {ex.Message}", terminal: false));
         }
     }
 
@@ -225,234 +668,103 @@ public partial class MainWindow : Window
         await PostWebMessage(new DrivesMessage(drives));
     }
 
-    private async Task StartScan(string path, string[] excludes)
+    private async Task SendAppInfo()
     {
-        path = (path ?? string.Empty).Trim().Trim('"');
-        if (path.Length == 2 && path[1] == ':')
-            path += "\\"; // "C:" refers to the drive's current directory; the user means the root
+        await PostWebMessage(new AppInfoMessage(
+            Diagnostics.AppVersion,
+            ElevatedScan.IsCurrentProcessElevated(),
+            FastScanAvailable(),
+            Diagnostics.WebView2Version()));
+        await PostWebMessage(new AIConsentStatusMessage(_settingsService.LoadAIConsent()));
+    }
 
-        if (!Directory.Exists(path))
-        {
-            await PostWebMessage(new ScanErrorMessage($"Path not found or not accessible: {path}"));
-            return;
-        }
-
-        CancelScan(); // Cancel any existing scan
-
-        var cancellation = new CancellationTokenSource();
-        _scanCancellation = cancellation;
-
-        var useMft = MftScanEngine.IsSupported(path);
-
+    /// <summary>Fast scanning only means anything if there is a local NTFS volume to read.</summary>
+    private static bool FastScanAvailable()
+    {
         try
         {
-            try
-            {
-                await RunScan(useMft ? _mftEngine : _walkerEngine, path, excludes, useMft, cancellation.Token);
-            }
-            catch (Exception ex) when (useMft && ex is not OperationCanceledException)
-            {
-                // Raw MFT access failed (volume state changed, unexpected layout, ...).
-                // The directory walker needs no privileges, so retry with it.
-                Debug.WriteLine($"MFT scan failed, falling back to Win32 walker: {ex}");
-                await RunScan(_walkerEngine, path, excludes, useMft: false, cancellation.Token);
-            }
+            return DriveInfo.GetDrives().Any(d =>
+                d.IsReady && d.DriveType == DriveType.Fixed &&
+                string.Equals(d.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase));
         }
-        catch (OperationCanceledException)
+        catch (Exception)
         {
-            // Scan was cancelled, no need to report error
+            return false;
         }
-        catch (DirectoryNotFoundException ex)
+    }
+
+    private async Task ExportDiagnostics()
+    {
+        try
         {
-            await PostWebMessage(new ScanErrorMessage(ex.Message));
+            var path = await Task.Run(() => Diagnostics.ExportSupportBundle(DescribeSession));
+            await PostWebMessage(new DiagnosticsExportedMessage(path, null));
         }
         catch (Exception ex)
         {
-            await PostWebMessage(new ScanErrorMessage($"Scan error: {ex.Message}"));
-        }
-        finally
-        {
-            // Only tear down if a newer scan hasn't already taken over the timer.
-            if (ReferenceEquals(_scanCancellation, cancellation))
-            {
-                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                _scanCancellation = null;
-            }
-            cancellation.Dispose();
+            Diagnostics.Log.Error("Could not export diagnostics", ex);
+            await PostWebMessage(new DiagnosticsExportedMessage(null, ex.Message));
         }
     }
 
-    private async Task RunScan(IScanEngine engine, string path, string[] excludes, bool useMft, CancellationToken ct)
+    private string DescribeSession()
     {
-        lock (_statsLock)
-        {
-            _lastFilesScanned = 0;
-            _lastDirsScanned = 0;
-            _lastBytesTotal = 0;
-            _scanStartTime = DateTime.UtcNow;
-        }
+        var session = _activeScan;
+        if (session is null)
+            return "No scan has been run in this session.";
 
-        await PostWebMessage(new ScanStartedMessage(path, useMft ? "MFT fast scan" : "Win32 walker"));
-
-        var request = new ScanRequest(path, excludes);
-        var stopwatch = Stopwatch.StartNew();
-
-        _progressTimer.Change(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
-
-        await foreach (var batch in engine.ScanAsync(request, ct))
-        {
-            lock (_statsLock)
-            {
-                _lastFilesScanned = batch.FilesScanned;
-                _lastDirsScanned = batch.DirsScanned;
-                _lastBytesTotal = batch.BytesTotal;
-            }
-
-            // Store results for AI analysis
-            lock (_scanResultsLock)
-            {
-                _currentScanPath = path;
-                _currentTopFolders = batch.TopFolders.ToList();
-                _currentByExtension = batch.ByExtensionTopN.ToList();
-                _currentProgress = new ScanProgress(batch.FilesScanned, batch.DirsScanned, batch.BytesTotal);
-            }
-
-            var topFolders = batch.TopFolders.Select(f => new FolderStatDto(f.Path, f.Bytes, f.FileCount)).ToArray();
-            var byExtension = batch.ByExtensionTopN.Select(e => new ExtStatDto(e.Extension, e.Bytes, e.FileCount)).ToArray();
-
-            await PostWebMessage(new ScanBatchMessage(topFolders, byExtension, batch.Timestamp.ToString("O")));
-        }
-
-        stopwatch.Stop();
-
-        // Send exact final numbers before completing, so the summary matches the last batch.
-        long files, dirs, bytes;
-        double elapsedSec;
-        lock (_statsLock)
-        {
-            files = _lastFilesScanned;
-            dirs = _lastDirsScanned;
-            bytes = _lastBytesTotal;
-            elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
-        }
-        await PostWebMessage(new ScanProgressMessage(files, dirs, bytes, elapsedSec > 0 ? files / elapsedSec : 0));
-        await PostWebMessage(new ScanCompleteMessage(stopwatch.ElapsedMilliseconds));
-    }
-
-    private void CancelScan()
-    {
-        var cancellation = _scanCancellation;
-        _scanCancellation = null;
-        if (cancellation is not null)
-        {
-            try { cancellation.Cancel(); }
-            catch (ObjectDisposedException) { /* scan already finished */ }
-        }
-        _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        return $"""
+            Scan id:       {session.Id}
+            Root:          {session.Path}
+            Engine:        {session.Engine}
+            Files:         {session.Files:N0}
+            Folders:       {session.Dirs:N0}
+            Logical size:  {session.Bytes:N0} bytes
+            Size on disk:  {session.Allocated:N0} bytes
+            Elapsed:       {session.ElapsedMs:N0} ms
+            Coverage:      {session.Coverage.Describe()}
+            AI consent:    {_settingsService.LoadAIConsent()}
+            API key:       {_openAIService.KeySource}
+            """;
     }
 
     private void OpenPath(string path)
     {
         try
         {
+            // Explorer is asked to reveal the path, not to run it: a file path that
+            // happens to be an executable is selected, never launched.
+            var full = Path.GetFullPath(path);
+            var argument = Directory.Exists(full) ? $"\"{full}\"" : $"/select,\"{full}\"";
             Process.Start(new ProcessStartInfo
             {
                 FileName = "explorer.exe",
-                Arguments = $"\"{path}\"",
+                Arguments = argument,
                 UseShellExecute = true
             });
         }
         catch (Exception ex)
         {
-            _ = PostWebMessage(new ScanErrorMessage($"Failed to open path: {ex.Message}"));
+            Diagnostics.Log.Warn($"Could not open a path in Explorer: {ex.Message}");
+            _ = PostWebMessage(new ScanErrorMessage($"Failed to open path: {ex.Message}", terminal: false));
         }
     }
 
-    private void UpdateProgress(object? state)
-    {
-        long files, dirs, bytes;
-        double elapsedSec;
-        lock (_statsLock)
-        {
-            files = _lastFilesScanned;
-            dirs = _lastDirsScanned;
-            bytes = _lastBytesTotal;
-            elapsedSec = (DateTime.UtcNow - _scanStartTime).TotalSeconds;
-        }
+    // -----------------------------------------------------------------
+    // Plumbing
+    // -----------------------------------------------------------------
 
-        var filesPerSec = elapsedSec > 0.2 ? files / elapsedSec : 0;
-        _ = PostWebMessage(new ScanProgressMessage(files, dirs, bytes, filesPerSec));
-    }
+    private static FolderStatDto ToDto(FolderStat f) => new(f.Path, f.Bytes, f.AllocatedBytes, f.FileCount, f.Measured);
+    private static ExtStatDto ToDto(ExtStat e) => new(e.Extension, e.Bytes, e.AllocatedBytes, e.FileCount);
+    private static FileStatDto ToDto(FileStat f) => new(f.Path, f.Bytes, f.AllocatedBytes);
 
-    private async Task GenerateAIInsights()
-    {
-        if (!_openAIService.IsAvailable)
-        {
-            await PostWebMessage(new AIInsightsMessage("unavailable", Array.Empty<AIInsightDto>(), null));
-            return;
-        }
-
-        string scanPath;
-        List<FolderStat> topFolders;
-        List<ExtStat> byExtension;
-        ScanProgress progress;
-
-        lock (_scanResultsLock)
-        {
-            scanPath = _currentScanPath;
-            topFolders = _currentTopFolders.ToList();
-            byExtension = _currentByExtension.ToList();
-            progress = _currentProgress;
-        }
-
-        if (progress.FilesScanned == 0)
-        {
-            await PostWebMessage(new AIInsightsMessage("error", Array.Empty<AIInsightDto>(), "No scan data available yet — run a scan first."));
-            return;
-        }
-
-        long driveTotal = 0, driveFree = 0;
-        try
-        {
-            var root = Path.GetPathRoot(scanPath);
-            if (!string.IsNullOrEmpty(root))
-            {
-                var drive = new DriveInfo(root);
-                if (drive.IsReady)
-                {
-                    driveTotal = drive.TotalSize;
-                    driveFree = drive.TotalFreeSpace;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // Drive info is best-effort context; insights work without it.
-        }
-
-        try
-        {
-            var context = new AIAnalysisContext(scanPath, driveTotal, driveFree, topFolders, byExtension, progress);
-            var result = await _openAIService.GenerateInsightsAsync(context, CancellationToken.None);
-
-            var insightDtos = result.Insights.Select(i => new AIInsightDto(
-                i.Title,
-                i.Description,
-                i.Category,
-                i.PotentialSavingsGB,
-                i.Priority,
-                i.Action,
-                i.Path
-            )).ToArray();
-
-            await PostWebMessage(new AIInsightsMessage(result.Status, insightDtos, result.Error));
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"AI insights error: {ex.Message}");
-            await PostWebMessage(new AIInsightsMessage("error", Array.Empty<AIInsightDto>(), ex.Message));
-        }
-    }
+    internal static CoverageDto ToDto(ScanCoverage c) => new(
+        c.ExcludedBytes, c.ExcludedFiles, c.ExcludedDirectories,
+        c.UnreadableDirectories, c.SkippedReparsePoints,
+        c.DeduplicatedHardLinks, c.DeduplicatedBytes,
+        c.ExcludedRoots.ToArray(), c.UnreadableSamples.ToArray(),
+        c.CountsHardLinksOnce, c.AllocatedSizeMeasured, c.IsComplete,
+        c.FilesystemMetadataBytes);
 
     private async Task PostWebMessage(ToWebMessage message)
     {
@@ -468,8 +780,88 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        CancelScan();
+        CancelScan(null);
+        CancelAiRequest();
         _progressTimer.Dispose();
         base.OnClosed(e);
+    }
+
+    /// <summary>One scan's identity, cancellation, and latest totals.</summary>
+    private sealed class ScanSession
+    {
+        public ScanSession(string path)
+        {
+            Id = Guid.NewGuid().ToString("N");
+            Path = path;
+            StartedUtc = DateTime.UtcNow;
+            Cancellation = new CancellationTokenSource();
+            Coverage = ScanCoverage.Empty;
+            TopFolders = Array.Empty<FolderStat>();
+            ByExtension = Array.Empty<ExtStat>();
+        }
+
+        public string Id { get; }
+        public string Path { get; }
+        public string Engine { get; private set; } = "";
+        public DateTime StartedUtc { get; private set; }
+        public CancellationTokenSource Cancellation { get; }
+
+        public long Files;
+        public long Dirs;
+        public long Bytes;
+        public long Allocated;
+        public long ElapsedMs;
+
+        public ScanCoverage Coverage { get; private set; }
+        public IReadOnlyList<FolderStat> TopFolders { get; private set; }
+        public IReadOnlyList<ExtStat> ByExtension { get; private set; }
+
+        /// <summary>Folder index from the completed scan; drill-down reads it.</summary>
+        public IScanIndex? Index { get; private set; }
+
+        public void Reset(string engine)
+        {
+            Engine = engine;
+            StartedUtc = DateTime.UtcNow;
+            Files = Dirs = Bytes = Allocated = 0;
+            Coverage = ScanCoverage.Empty;
+            TopFolders = Array.Empty<FolderStat>();
+            ByExtension = Array.Empty<ExtStat>();
+            Index = null;
+        }
+
+        public void Update(ScanBatch batch)
+        {
+            Files = batch.FilesScanned;
+            Dirs = batch.DirsScanned;
+            Bytes = batch.BytesTotal;
+            Allocated = batch.AllocatedBytesTotal;
+            Coverage = batch.Coverage;
+            if (batch.TopFolders.Count > 0) TopFolders = batch.TopFolders;
+            if (batch.ByExtensionTopN.Count > 0) ByExtension = batch.ByExtensionTopN;
+            if (batch.Index is not null) Index = batch.Index;
+        }
+    }
+
+    /// <summary>One AI request's identity and cancellation.</summary>
+    private sealed class AiRequest
+    {
+        public AiRequest(string scanId, string requestId)
+        {
+            ScanId = scanId;
+            RequestId = requestId;
+            Cancellation = new CancellationTokenSource();
+        }
+
+        public string ScanId { get; }
+        public string RequestId { get; }
+        public CancellationTokenSource Cancellation { get; }
+
+        /// <summary>
+        /// A slow answer is only useful if both the request and the scan it describes
+        /// are still the current ones; otherwise it belongs to a screen the user left.
+        /// </summary>
+        public bool IsStillCurrent(AiRequest? active, string? activeScanId) =>
+            ReferenceEquals(active, this) && string.Equals(activeScanId, ScanId, StringComparison.Ordinal);
     }
 }

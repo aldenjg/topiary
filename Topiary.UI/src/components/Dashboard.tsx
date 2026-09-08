@@ -1,33 +1,55 @@
 import { useEffect, useState } from 'react';
-import { TreePine, HardDrive, Play, AlertCircle, Zap, FolderSearch, RotateCcw, FlaskConical, Settings, FolderOpen, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  FlaskConical,
+  FolderOpen,
+  FolderSearch,
+  HardDrive,
+  Play,
+  Settings,
+  ShieldAlert,
+  X,
+  Zap,
+} from 'lucide-react';
 import { useStore } from '../store';
 import { formatBytes, hasBridge } from '../utils';
 import { StorageOverview } from './StorageOverview';
 import { FolderList } from './FolderList';
+import { FolderExplorer } from './FolderExplorer';
+import { LargestFiles } from './LargestFiles';
 import { TypeList } from './TypeList';
 import { StatTiles } from './StatTiles';
 import { AIInsights } from './AIInsights';
 import { SettingsDialog } from './SettingsDialog';
 
 export function Dashboard() {
-  const { isScanning, hasResults, scanEngine, drives, error, startScan, requestDrives, requestApiKeyStatus, reset, dismissError } = useStore();
+  const {
+    isScanning,
+    hasResults,
+    drives,
+    error,
+    explorer,
+    startScan,
+    requestDrives,
+    requestApiKeyStatus,
+    requestAppInfo,
+    reset,
+    dismissError,
+  } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const showResults = isScanning || hasResults;
 
   useEffect(() => {
     requestDrives();
     requestApiKeyStatus();
-  }, [requestDrives, requestApiKeyStatus]);
+    requestAppInfo();
+  }, [requestDrives, requestApiKeyStatus, requestAppInfo]);
 
   return (
     <div className="min-h-screen">
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/15">
-            <TreePine className="h-4.5 w-4.5 text-accent" />
-          </div>
-          <span className="text-lg font-semibold tracking-tight">Topiary</span>
-        </div>
+        <span className="text-lg font-semibold tracking-tight">Topiary</span>
 
         <div className="flex items-center gap-2">
           {!hasBridge() && (
@@ -36,19 +58,13 @@ export function Dashboard() {
               Demo preview — sample data
             </div>
           )}
-          {showResults && scanEngine && (
-            <div className="flex items-center gap-1.5 rounded-full border border-hairline px-3 py-1 text-xs text-ink-secondary">
-              <Zap className="h-3 w-3 text-accent" />
-              {scanEngine}
-            </div>
-          )}
           {hasResults && !isScanning && (
             <button
               onClick={reset}
               className="flex items-center gap-1.5 rounded-full border border-hairline px-3 py-1 text-xs text-ink-secondary transition-colors hover:bg-raised"
             >
-              <RotateCcw className="h-3 w-3" />
-              New scan
+              <ArrowLeft className="h-3 w-3" />
+              Back
             </button>
           )}
           <button
@@ -82,10 +98,12 @@ export function Dashboard() {
         {showResults ? (
           <>
             <StorageOverview />
+            {explorer && <FolderExplorer />}
             <div className="grid gap-4 lg:grid-cols-2">
               <FolderList />
-              <TypeList />
+              <LargestFiles />
             </div>
+            <TypeList />
             <StatTiles />
             <AIInsights />
           </>
@@ -113,9 +131,6 @@ function EmptyState({
         <FolderSearch className="h-7 w-7 text-accent" />
       </div>
       <h1 className="mt-5 text-2xl font-semibold tracking-tight">What's taking up your space?</h1>
-      <p className="mt-2 max-w-md text-sm text-ink-muted">
-        Pick a drive to get a full breakdown of your storage — largest folders, file types, and cleanup suggestions.
-      </p>
 
       {drives.length > 0 && (
         <div className="mt-8 grid w-full max-w-2xl gap-3 sm:grid-cols-2">
@@ -137,7 +152,7 @@ function EmptyState({
                       {drive.label || 'Local Disk'} ({drive.root.slice(0, 2)})
                     </div>
                     <div className="text-xs text-ink-muted">
-                      {formatBytes(drive.freeBytes)} free of {formatBytes(drive.totalBytes)}
+                      {formatBytes(drive.freeBytes)} free of {formatBytes(drive.totalBytes)} · {drive.format}
                     </div>
                   </div>
                   <Play className="h-4 w-4 shrink-0 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100" />
@@ -156,6 +171,8 @@ function EmptyState({
           })}
         </div>
       )}
+
+      <FastScanOption />
 
       <div className="mt-8 flex w-full max-w-md items-center gap-3 text-xs text-ink-muted">
         <div className="h-px flex-1 bg-hairline" />
@@ -198,5 +215,45 @@ function EmptyState({
         </button>
       </form>
     </div>
+  );
+}
+
+/**
+ * The fast scan reads the NTFS master file table, which needs administrator
+ * rights. Topiary never asks for elevation for itself, so choosing this prompts
+ * Windows per scan and does the reading in a short-lived helper process. When the
+ * user has deliberately started Topiary as administrator, the prompt is redundant
+ * and the read happens in-process — the copy below reflects whichever is true.
+ */
+function FastScanOption() {
+  const { appInfo, useFastScan, setUseFastScan } = useStore();
+  if (!appInfo?.fastScanAvailable) return null;
+
+  return (
+    <label className="mt-6 flex max-w-lg cursor-pointer items-start gap-2.5 rounded-lg border border-hairline bg-surface px-4 py-3 text-left">
+      <input
+        type="checkbox"
+        checked={useFastScan}
+        onChange={(e) => setUseFastScan(e.target.checked)}
+        className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-accent)]"
+      />
+      <span className="text-xs">
+        <span className="flex items-center gap-1.5 font-medium text-ink-secondary">
+          <Zap className="h-3 w-3 text-accent" />
+          Fast scan (reads the NTFS index directly)
+        </span>
+        <span className="mt-1 flex items-start gap-1.5 text-ink-muted">
+          {appInfo.isElevated ? (
+            <>Whole drives in seconds. This window is already running as administrator.</>
+          ) : (
+            <>
+              <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" />
+              Whole drives in seconds. Windows will ask for administrator permission each time; only a small helper
+              process is elevated, never this window.
+            </>
+          )}
+        </span>
+      </span>
+    </label>
   );
 }

@@ -1,32 +1,52 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Something in Topiary behaves incorrectly
 title: ''
 labels: bug
 assignees: ''
 
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**What happened**
+A clear description of the problem.
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**What you expected instead**
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+**Steps to reproduce**
+1. …
+2. …
+3. …
 
 **Screenshots**
-If applicable, add screenshots to help explain your problem.
+If the problem is visual, a screenshot usually says it faster than a paragraph.
 
-**Environment:**
- - OS: [e.g. Windows 11, macOS 14, Ubuntu 22.04]
- - .NET Version: [e.g. 8.0.1]
- - Application Version: [e.g. 3.0.0]
+## If the numbers look wrong
 
-**Additional context**
-Add any other context about the problem here.
+Topiary reports two different sizes and tells you what a scan did not cover, so
+these details usually identify the cause immediately:
+
+- **Which size basis was selected?** `Size on disk` or `Size` (top-right toggle)
+- **Which engine ran?** Shown in the header — `Fast scan` or `Standard scan`
+- **What did the coverage line say?** The "This is a partial measurement" panel,
+  verbatim if it appeared
+- **What do you believe the correct number is, and where does it come from?**
+  (Explorer's folder properties, `Get-ChildItem`, another tool…)
+
+Note that *Size* and *Size on disk* legitimately differ, sometimes by a lot — see
+[docs/MEASUREMENT.md](../../docs/MEASUREMENT.md) before filing.
+
+## Environment
+
+Topiary is Windows-only.
+
+- **Windows version**: (e.g. Windows 11 23H2, build 22631)
+- **Topiary version**: Settings → bottom of the dialog
+- **Volume**: filesystem and size (e.g. NTFS, 1 TB) — was it a network drive?
+- **Installed from**: the installer, or built from source?
+
+**Support information (optional but helpful)**
+Settings → *Export support information* writes a plain-text file locally with the
+app and Windows versions, drive layout, this session's scan totals and recent log
+lines. Please read it before attaching — it contains the paths you scanned.
+
+**Anything else**

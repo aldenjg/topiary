@@ -7,15 +7,28 @@ using Topiary.Engine;
 namespace Topiary.Desktop;
 
 /// <summary>
-/// Generates cleanup insights from aggregated scan statistics via the OpenAI
-/// Responses API with strict structured outputs. Privacy-first: only folder
-/// paths, extension totals, and drive-level numbers are sent — never individual
-/// file names or contents.
+/// Generates cleanup insights from scan summaries via the OpenAI Responses API
+/// with strict structured outputs.
+///
+/// <para><b>What leaves the machine.</b> The request contains the scan root path,
+/// the paths and sizes of the largest folders, file-extension totals, and drive
+/// capacity. Folder paths are real paths and can include a user name — individual
+/// file names and file contents are never sent. <see cref="BuildAnalysisInput"/>
+/// produces exactly the text that is transmitted, and the UI shows it to the user
+/// before anything is sent.</para>
+///
+/// <para><b>Retention.</b> Requests set <c>store: false</c>, so OpenAI does not
+/// retain them as application state. This costs the ability to inspect past
+/// responses in the OpenAI dashboard, which is the right trade for a disk
+/// analyzer.</para>
 /// </summary>
 public sealed class OpenAIService
 {
     private const string DefaultModel = "gpt-5.6-luna";
     private const string ResponsesEndpoint = "https://api.openai.com/v1/responses";
+
+    /// <summary>How long to wait for OpenAI before giving up and saying so.</summary>
+    internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
 
     private readonly string? _envApiKey;
     private volatile string? _storedApiKey;
@@ -29,7 +42,7 @@ public sealed class OpenAIService
         _model = Environment.GetEnvironmentVariable("TOPIARY_OPENAI_MODEL") is { Length: > 0 } model
             ? model
             : DefaultModel;
-        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+        _httpClient = new HttpClient { Timeout = RequestTimeout };
     }
 
     // The key saved in-app wins — the user chose it explicitly. The
@@ -53,6 +66,12 @@ public sealed class OpenAIService
         _storedApiKey = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
     }
 
+    /// <summary>The endpoint requests are sent to. Shown in the transmission preview.</summary>
+    public string Endpoint => ResponsesEndpoint;
+
+    /// <summary>The model requests are sent to. Shown in the transmission preview.</summary>
+    public string Model => _model;
+
     public async Task<AIInsightResult> GenerateInsightsAsync(AIAnalysisContext context, CancellationToken ct = default)
     {
         if (!IsAvailable)
@@ -62,27 +81,7 @@ public sealed class OpenAIService
 
         try
         {
-            var requestBody = new
-            {
-                model = _model,
-                instructions = SystemInstructions,
-                input = BuildAnalysisInput(context),
-                // Suggestions should arrive seconds after the scan, not minutes;
-                // low effort is plenty for pattern-matching over aggregates.
-                reasoning = new { effort = "low" },
-                text = new
-                {
-                    format = new
-                    {
-                        type = "json_schema",
-                        name = "cleanup_insights",
-                        strict = true,
-                        schema = InsightSchema,
-                    },
-                },
-            };
-
-            var json = JsonSerializer.Serialize(requestBody);
+            var json = BuildRequestBody(_model, context);
             using var request = new HttpRequestMessage(HttpMethod.Post, ResponsesEndpoint)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
@@ -109,8 +108,14 @@ public sealed class OpenAIService
 
             return AIInsightResult.Ok(insights);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            // HttpClient surfaces its own timeout as a cancellation, indistinguishable
+            // by type from the user cancelling. Rethrowing both meant a timed-out
+            // request sent no answer at all and the panel span forever.
+            var timedOut = ClassifyCancellation(ex, ct);
+            if (timedOut is not null)
+                return timedOut;
             throw;
         }
         catch (Exception ex)
@@ -118,6 +123,56 @@ public sealed class OpenAIService
             System.Diagnostics.Debug.WriteLine($"OpenAI API error: {ex}");
             return AIInsightResult.Failed(ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Tells a request timeout apart from a cancellation the user asked for.
+    /// Returns a failure result for the former and null for the latter, which the
+    /// caller rethrows.
+    /// </summary>
+    internal static AIInsightResult? ClassifyCancellation(OperationCanceledException exception, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+            return null; // the caller cancelled; that is not a failure to report
+
+        _ = exception;
+        return AIInsightResult.Failed(
+            $"OpenAI did not respond within {RequestTimeout.TotalSeconds:F0} seconds. " +
+            "The scan results are unaffected — try again, or continue without suggestions.");
+    }
+
+    /// <summary>
+    /// The complete request body, as JSON. Extracted so the privacy-relevant parts
+    /// — what is sent, and whether OpenAI is allowed to retain it — are verifiable
+    /// in a test instead of only by reading the code.
+    /// </summary>
+    internal static string BuildRequestBody(string model, AIAnalysisContext context)
+    {
+        var body = new
+        {
+            model,
+            instructions = SystemInstructions,
+            input = BuildAnalysisInput(context),
+            // Without this the Responses API retains the request and response as
+            // application state for 30 days by default. A disk analyzer has no
+            // business leaving a copy of someone's folder layout on a server.
+            store = false,
+            // Suggestions should arrive seconds after the scan, not minutes;
+            // low effort is plenty for pattern-matching over aggregates.
+            reasoning = new { effort = "low" },
+            text = new
+            {
+                format = new
+                {
+                    type = "json_schema",
+                    name = "cleanup_insights",
+                    strict = true,
+                    schema = InsightSchema,
+                },
+            },
+        };
+
+        return JsonSerializer.Serialize(body);
     }
 
     private const string SystemInstructions =
@@ -151,13 +206,22 @@ public sealed class OpenAIService
           for stale installers (.exe/.msi/.zip).
         """;
 
-    internal static string BuildAnalysisInput(AIAnalysisContext context)
+    /// <summary>
+    /// Builds the request body verbatim. This is the single source of truth for
+    /// what leaves the machine: the UI renders the same string in the "what will be
+    /// sent" preview, so the disclosure can never drift from the implementation.
+    /// </summary>
+    public static string BuildAnalysisInput(AIAnalysisContext context)
     {
         const double gb = 1024.0 * 1024.0 * 1024.0;
         var sb = new StringBuilder();
 
         sb.AppendLine($"Scan root: {context.ScanPath}");
         sb.AppendLine($"Scanned: {context.Progress.BytesTotal / gb:F1} GB across {context.Progress.FilesScanned:N0} files in {context.Progress.DirsScanned:N0} directories.");
+        if (context.Progress.AllocatedBytesTotal > 0)
+            sb.AppendLine($"Space actually occupied on disk: {context.Progress.AllocatedBytesTotal / gb:F1} GB.");
+        if (!context.CoverageSummary.IsComplete)
+            sb.AppendLine($"Coverage: {context.CoverageSummary.Describe()}");
 
         if (context.DriveTotalBytes > 0)
         {
@@ -166,18 +230,18 @@ public sealed class OpenAIService
         }
 
         sb.AppendLine();
-        sb.AppendLine("Largest folders (size | share of scan | files | path):");
+        sb.AppendLine("Largest folders (size | on disk | share of scan | files | path):");
         foreach (var folder in context.TopFolders.Take(25))
         {
             var share = context.Progress.BytesTotal > 0 ? 100.0 * folder.Bytes / context.Progress.BytesTotal : 0;
-            sb.AppendLine($"- {folder.Bytes / gb:F2} GB | {share:F1}% | {folder.FileCount:N0} files | {folder.Path}");
+            sb.AppendLine($"- {folder.Bytes / gb:F2} GB | {folder.AllocatedBytes / gb:F2} GB | {share:F1}% | {folder.FileCount:N0} files | {folder.Path}");
         }
 
         sb.AppendLine();
-        sb.AppendLine("Largest file extensions (size | files | extension):");
+        sb.AppendLine("Largest file extensions (size | on disk | files | extension):");
         foreach (var ext in context.ByExtension.Take(25))
         {
-            sb.AppendLine($"- {ext.Bytes / gb:F2} GB | {ext.FileCount:N0} files | {ext.Extension}");
+            sb.AppendLine($"- {ext.Bytes / gb:F2} GB | {ext.AllocatedBytes / gb:F2} GB | {ext.FileCount:N0} files | {ext.Extension}");
         }
 
         return sb.ToString();
@@ -281,15 +345,51 @@ public sealed class OpenAIService
     }
 }
 
-/// <summary>Aggregated, privacy-safe context handed to the AI for analysis.</summary>
+/// <summary>
+/// The scan summary handed to the AI. Folder-level only — no individual file
+/// names, no file contents. Folder paths are included verbatim because an
+/// insight that cannot name the folder it is about is useless.
+/// </summary>
 public sealed record AIAnalysisContext(
     string ScanPath,
     long DriveTotalBytes,
     long DriveFreeBytes,
     IReadOnlyList<FolderStat> TopFolders,
     IReadOnlyList<ExtStat> ByExtension,
-    ScanProgress Progress
+    ScanProgress Progress,
+    ScanCoverage CoverageSummary
 );
+
+/// <summary>Turns a <see cref="ScanCoverage"/> into a sentence for humans and for the model.</summary>
+public static class CoverageText
+{
+    public static string Describe(this ScanCoverage coverage)
+    {
+        // Metadata is not a gap in the scan, but the model is told about it anyway:
+        // it explains part of the difference from the volume's used space, and
+        // without it the model invents an explanation for that difference.
+        var metadata = coverage.FilesystemMetadataBytes > 0
+            ? $" {Gb(coverage.FilesystemMetadataBytes)} GB of the volume is filesystem metadata, which belongs to no file."
+            : string.Empty;
+
+        if (coverage.IsComplete)
+            return "complete — every folder under the scan root was read." + metadata;
+
+        var parts = new List<string>();
+        if (coverage.ExcludedBytes > 0)
+            parts.Add($"{Gb(coverage.ExcludedBytes)} GB in {coverage.ExcludedDirectories:N0} excluded folders was not counted");
+        if (coverage.UnreadableDirectories > 0)
+            parts.Add($"{coverage.UnreadableDirectories:N0} folders could not be read (permissions)");
+        if (coverage.SkippedReparsePoints > 0)
+            parts.Add($"{coverage.SkippedReparsePoints:N0} junctions or symlinks were not followed");
+        if (coverage.DeduplicatedHardLinks > 0)
+            parts.Add($"{coverage.DeduplicatedHardLinks:N0} hard links were counted once ({Gb(coverage.DeduplicatedBytes)} GB of shared data)");
+
+        return (parts.Count == 0 ? "complete." : "partial — " + string.Join("; ", parts) + ".") + metadata;
+
+        static string Gb(long bytes) => (bytes / (1024.0 * 1024 * 1024)).ToString("F1");
+    }
+}
 
 public sealed class AIInsight
 {
@@ -316,5 +416,6 @@ public sealed record AIInsightResult(string Status, List<AIInsight> Insights, st
 public sealed record ScanProgress(
     long FilesScanned,
     long DirsScanned,
-    long BytesTotal
+    long BytesTotal,
+    long AllocatedBytesTotal = 0
 );

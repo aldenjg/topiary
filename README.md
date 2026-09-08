@@ -1,248 +1,211 @@
-# Topiary - Hybrid Windows Disk Space Analyzer
+# Topiary — Windows disk space analyzer
 
 [![CI](https://github.com/aldenjg/topiary/actions/workflows/ci.yml/badge.svg)](https://github.com/aldenjg/topiary/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB)](https://react.dev/)
 
-**Modern disk space analysis with lightning-fast Win32 scanning and responsive React UI**
+Topiary answers one question — *what is using my disk, and what can I safely remove?*
+— and tries hard not to overstate its own answer.
 
-Topiary is a high-performance disk space analyzer that combines a C#/.NET 8 Win32 scanning engine with a modern React frontend, hosted in a WPF WebView2 hybrid application. It delivers WizTree-level performance while maintaining a beautiful, responsive user interface.
+A C#/.NET 8 scanning engine does the measuring; a React UI in a WebView2 window
+does the presenting. The two halves talk over a JSON message bridge.
 
-## Key Features
+> **Status: pre-1.0.** The measurement, drill-down and privacy behaviour described
+> below is implemented and tested. Public releases are not code-signed yet unless
+> you build them with your own certificate — see [docs/RELEASING.md](docs/RELEASING.md).
 
-- ** MFT Fast Scan**: Reads the NTFS Master File Table directly (the WizTree technique) — entire drives in seconds when running as administrator
-- ** Win32 Fallback Scanning**: FindFirstFileEx with FIND_FIRST_EX_LARGE_FETCH parallel walking for non-NTFS volumes or non-elevated runs
-- ** Modern UI**: React + TypeScript + Tailwind CSS + shadcn/ui components with beautiful gradients and animations
-- ** Hybrid Architecture**: WebView2 bridge enabling seamless C# ↔ JavaScript communication
-- ** AI-Powered Insights**: OpenAI API integration for intelligent cleanup recommendations and storage optimization
-- ** Real-Time Progress**: Live scanning progress with files/sec metrics and instant updates
-- ** Smart Analysis**: Top folders, file type breakdown, and AI-generated space optimization tips
-- ** Instant Cancellation**: Cancel scans immediately with proper cleanup
-- ** Privacy-First**: AI insights use aggregated statistics only, never raw file paths
+## What it does
 
-## Architecture Overview
+- **Two size bases, both measured.** Every folder, file and file type reports both
+  its logical size (Explorer's *Size*) and the space it actually occupies
+  (Explorer's *Size on disk*). You can switch which one the whole UI uses. See
+  [docs/MEASUREMENT.md](docs/MEASUREMENT.md) for why the difference matters.
+- **Honest coverage.** Whatever a scan could not or did not count — excluded
+  folders, unreadable folders, junctions it declined to follow, filesystem
+  metadata — is counted separately and shown. A partial scan says it is partial.
+- **Hard links counted once.** `C:\Windows\WinSxS` is mostly hard links to files
+  that already exist elsewhere. Topiary counts the underlying data once instead of
+  hiding the folder behind an exclusion.
+- **Drill-down.** Click any folder to see what is inside it, with recursive sizes,
+  and keep going. There is also a global largest-files list.
+- **Two engines.** A standard directory walk that needs no privileges, and a fast
+  path that reads the NTFS master file table directly. Topiary never asks for
+  elevation for itself: the fast path runs in a short-lived elevated helper
+  process, so the window you interact with stays unprivileged.
+- **Optional AI suggestions.** Off by default. Nothing is transmitted until you
+  have seen exactly what would be sent and agreed to it. See
+  [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## Architecture
 
 ```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│  Topiary.UI     │    │ Topiary.Desktop │    │ Topiary.Engine  │
-│                 │    │                 │    │                 │
-│ React + Vite    │◄──►│ WPF + WebView2  │◄──►│ Win32 Scanner   │
-│ TypeScript      │    │ Message Bridge  │    │ C#/.NET 8       │
-│ Tailwind CSS    │    │ JSON Messages   │    │ Parallel BFS    │
-│ Zustand Store   │    │ Timer Progress  │    │ Batched Results │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
+┌──────────────────┐    ┌────────────────────┐    ┌──────────────────┐
+│ Topiary.UI       │    │ Topiary.Desktop    │    │ Topiary.Engine   │
+│                  │    │                    │    │                  │
+│ React 19 + Vite  │◄──►│ WPF + WebView2     │◄──►│ Win32 walker     │
+│ TypeScript       │    │ JSON message bridge│    │ NTFS MFT reader  │
+│ Tailwind CSS 4   │    │ asInvoker only     │    │ Coverage report  │
+│ Zustand          │    │ scan-scoped ids    │    │ Drill-down index │
+└──────────────────┘    └─────────┬──────────┘    └──────────────────┘
+                                  │ named pipe (per scan)
+                        ┌─────────▼──────────┐
+                        │ elevated helper    │  same executable,
+                        │ --elevated-scan    │  headless, scan-only
+                        └────────────────────┘
 ```
 
-### Component Breakdown
+| Project | What it is |
+|---|---|
+| `Topiary.Engine` | Scanning engines, coverage accounting, folder index, drill-down |
+| `Topiary.Desktop` | WPF/WebView2 host, message bridge, settings, OpenAI client, elevated scan helper |
+| `Topiary.UI` | React front end |
+| `Topiary.Bench` | Headless scan runner used to produce the numbers in the docs |
+| `Topiary.Engine.Tests`, `Topiary.Desktop.Tests` | xUnit suites |
 
-#### **Topiary.Engine** (C#/.NET 8 Class Library)
-- `IScanEngine` interface for pluggable scanning backends
-- `MftScanEngine` reads the raw NTFS Master File Table (requires admin; auto-selected when available)
-- `Win32WalkerEngine` with FindFirstFileEx + FIND_FIRST_EX_LARGE_FETCH as the universal fallback
-- Parallel breadth-first search using System.Threading.Channels
-- Batched results emitted every 50-100ms or 10k items
-- Thread-safe aggregation with bounded memory usage
-- Built-in exclusions: WinSxS, Package Cache, .git, node_modules, %TEMP%
+## Prerequisites
 
-#### **Topiary.Desktop** (C#/.NET 8 WPF Application)
-- WebView2 host serving React UI from local disk
-- JSON message bridge for C# ↔ Web communication
-- Throttled progress updates (≤10 messages/sec)
-- Explorer integration for opening paths
-- Automatic UI discovery (development/production modes)
-
-#### **Topiary.UI** (React + TypeScript + Vite)
-- Modern component architecture with Tailwind CSS
-- Zustand state management with WebView2 bridge
-- shadcn/ui component library for consistent design
-- Real-time progress tracking and cancellation support
-- AI insights cards based on aggregated scan data
-
-##  Prerequisites
-
-- **Windows 10/11** (WebView2 runtime)
+- **Windows 10 or 11** — the engine uses Win32 and raw NTFS APIs
 - **.NET 8 SDK**
-- **Node.js 18+** (for UI development)
-- **Visual Studio 2022** or **VS Code** (recommended)
-- **OpenAI API Key** (optional, for AI insights - set `OPENAI_API_KEY` environment variable)
+- **Node.js 20.19+ or 22.12+** — required by Vite 7
+- **WebView2 Runtime** — preinstalled on Windows 11 and current Windows 10; the
+  installer bootstraps it if missing
+- An **OpenAI API key** only if you want cleanup suggestions
 
-##  Quick Start
-
-### Build and Run
+## Build and run
 
 ```bash
-# 1. Clone and build the solution
-git clone <repository-url>
+git clone https://github.com/aldenjg/topiary.git
 cd topiary
-dotnet restore
+
+cd Topiary.UI && npm ci && npm run build && cd ..
+
 dotnet build
-
-# 2. Build the React UI
-cd Topiary.UI
-npm install
-npm run build
-
-# 3. Run the application
-cd ../Topiary.Desktop
-dotnet run
+dotnet run --project Topiary.Desktop
 ```
 
-### Development Mode
+The host looks for the built UI in `ui/` next to the executable, then in
+`Topiary.UI/dist` walking up from the binary. **It does not attach to the Vite dev
+server** — after changing UI code, run `npm run build` again, or iterate in the
+browser with the sample dataset:
 
 ```bash
-# Terminal 1: Start React dev server
-cd Topiary.UI
-npm run dev
-
-# Terminal 2: Run WPF host (will auto-detect dev server)
-cd Topiary.Desktop
-dotnet run
+cd Topiary.UI && npm run dev
+# then open http://localhost:5173/?demo
 ```
 
-## Performance Benchmarks
-
-| Metric | Traditional .NET | **Win32 Walker** | **MFT Fast Scan** |
-|--------|------------------|------------------|-------------------|
-| **C:\\ Scan (~400GB, 1.6M files)** | 5-10 min | **~60-90s** | **seconds** |
-| **Kernel calls** | 1+ per file | 1 per directory | **~1 per 4MB of MFT** |
-| **Requires admin** | No | No | Yes (auto-fallback if not) |
-| **Volume support** | Any | Any | NTFS only |
-| **Cancellation** | 5-10s delay | **Instant** | **Instant** |
-
-The engine is selected automatically per scan: MFT when the volume is NTFS and the
-process is elevated, Win32 walker otherwise. The active engine is shown in the UI
-while scanning.
-
-## Testing
+## Tests
 
 ```bash
-# Run unit tests
-dotnet test
-
-# Test coverage includes:
-# - ScanRequest/ScanBatch record validation
-# - Win32WalkerEngine error handling
-# - Message serialization contracts
-# - AI insights generation logic
+dotnet test                       # engine + host
+cd Topiary.UI && npm test         # store and bridge behaviour
 ```
 
-## Project Structure
+The .NET suites cover byte-level MFT record parsing, coverage accounting,
+hard-link deduplication, allocated-size measurement, drill-down, the JSON message
+contracts, the elevated-scan wire format, the WebView trust boundary, and what the
+AI request does and does not contain.
 
-```
-topiary/
-├── Topiary.Engine/              # C# scanning engine
-│   ├── IScanEngine.cs           # Scanner interface
-│   ├── Win32WalkerEngine.cs     # Win32 implementation
-│   ├── Win32.cs                 # P/Invoke definitions
-│   └── Topiary.Engine.csproj
-├── Topiary.Desktop/             # WPF WebView2 host
-│   ├── MainWindow.xaml          # WebView2 container
-│   ├── MainWindow.xaml.cs       # Message bridge
-│   ├── Messages.cs              # JSON contracts
-│   └── Topiary.Desktop.csproj
-├── Topiary.UI/                  # React frontend
-│   ├── src/
-│   │   ├── components/          # React components
-│   │   │   ├── Dashboard.tsx    # Main scan interface
-│   │   │   ├── AIInsights.tsx   # Smart recommendations
-│   │   │   └── ui/              # shadcn/ui components
-│   │   ├── store.ts             # Zustand state management
-│   │   ├── types.ts             # TypeScript definitions
-│   │   └── utils.ts             # WebView2 bridge helpers
-│   ├── package.json
-│   └── vite.config.ts
-├── Topiary.Engine.Tests/        # Unit tests
-└── README.md
+Tests that need something the machine cannot provide — an elevated process for
+raw MFT access, a volume that supports hard links — report as **skipped**, never
+as passed. GitHub's Windows runners are elevated, so CI does exercise the MFT
+path for real.
+
+## Performance
+
+Measured, not estimated. Run it yourself:
+
+```bash
+dotnet run --project Topiary.Bench -c Release -- "C:\" --engine walker --runs 3
 ```
 
-## Building the Installer
+On the reference machine (12 logical cores, NVMe SSD, Windows 10 19045; C: is a
+465 GB NTFS volume holding 1.77 M files in 621 k folders):
 
-A distributable Windows installer (self-contained — no .NET install required, WebView2 runtime auto-installed if missing) can be built with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+| | Standard scan (warm cache) |
+|---|---|
+| Whole of `C:\` | ~19 s |
+| Peak working set | ~610 MB |
+| Files / folders found | 1,767,123 / 621,944 |
+
+The fast MFT path is not benchmarked here because this machine could not run an
+elevated process during measurement; the number will be added once it is measured
+rather than guessed. Full methodology, caveats, and how to take a cold-cache
+reading: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+Memory is dominated by two deliberate choices: the folder index that makes
+drill-down instant (one entry per folder), and the file-id set that makes
+hard-link deduplication possible (one entry per file). Both are documented in
+[docs/MEASUREMENT.md](docs/MEASUREMENT.md).
+
+## Installer
 
 ```powershell
 cd installer
 .\build-installer.ps1 -Version 1.0.0
-# -> installer\output\TopiarySetup-1.0.0.exe
+# -> installer\output\TopiarySetup-1.0.0.exe (+ .sha256)
 ```
 
-### Releasing
+The script publishes a self-contained build, bundles the UI, verifies the
+Authenticode signature of the WebView2 bootstrapper before shipping it, signs the
+binaries when a certificate is configured, and writes a checksum. It warns loudly
+when it produces an unsigned build. Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
-Releases are automated: pushing a version tag builds the installer in CI and publishes it as the latest GitHub Release.
+Releases are tag-driven — see [docs/RELEASING.md](docs/RELEASING.md).
 
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+## Cleanup suggestions (optional)
 
-## AI-Powered Insights
+Topiary can ask OpenAI to look at a scan and suggest what to clean up, using the
+Responses API with strict structured outputs (`gpt-5.6-luna` by default,
+overridable with `TOPIARY_OPENAI_MODEL`).
 
-Topiary uses the OpenAI Responses API with strict structured outputs (GPT-5.6 Luna by default) to provide intelligent cleanup recommendations by analyzing aggregated scan data:
+**This is off until you turn it on.** The first time you ask for suggestions, the
+app shows the exact text it would transmit and asks you to agree. That text
+includes **real folder paths**, which can contain your Windows user name. It never
+includes individual file names or file contents. Requests are sent with
+`store: false`.
 
-- **Grounded Recommendations**: Every insight cites real folders, sizes, and file types from your scan
-- **Concrete Next Steps**: Each suggestion names the specific tool or command (Storage Sense, DISM, PatchCleaner, WSL disk compaction, etc.)
-- **One-Click Navigation**: Insights tied to a folder open it directly in Explorer
-- **Priority-Based**: High/medium/low priority insights with conservative savings estimates
-- **Drive-Aware**: Recommendations account for how much free space is left on the drive
+Your API key is stored encrypted with Windows DPAPI in
+`%APPDATA%\Topiary\settings.json` and never crosses the bridge back to the UI. A
+key saved in the app takes precedence over the `OPENAI_API_KEY` environment
+variable, which exists as a developer fallback.
 
-**Privacy**: AI insights use only aggregated statistics (file counts, sizes, extensions, folder paths) - never individual file names or content. All analysis is done through OpenAI's API with privacy-first design.
+Full details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
-**Setup**: After your first scan, the Cleanup suggestions panel asks for your OpenAI API key — paste it once and it is stored encrypted with Windows DPAPI (tied to your Windows account, never written to disk in plaintext) in `%APPDATA%\Topiary\settings.json`. The app works fine without a key; suggestions are simply unavailable.
+## Security posture
 
-For developers: the `OPENAI_API_KEY` environment variable overrides the stored key, and `TOPIARY_OPENAI_MODEL` overrides the default model.
+- The window that hosts the WebView **never asks for elevation** (`asInvoker`), so
+  launching Topiary normally gives it no administrator rights. `asInvoker` inherits
+  whatever context it was started in, so if you deliberately launch it as
+  administrator it will be — and Settings tells you which is the case. Started
+  normally, it stays unprivileged for the whole session.
+- The WebView cannot navigate away from its own local origin, and host messages
+  from any other origin are dropped. Host object access is disabled.
+- Fast scanning runs in a separate, headless, elevated instance of the same
+  executable that accepts nothing but a folder to scan and exits when done. It
+  never writes, deletes, or launches anything.
+- Every scan carries an id; results, drill-downs and AI answers that belong to a
+  scan you have left are discarded rather than displayed.
 
-## Configuration
+## Known limitations
 
-### Scan Exclusions
-
-Default exclusions (configured in `Win32WalkerEngine.cs`):
-- `WinSxS`, `Package Cache` (Windows system)
-- `.git`, `node_modules` (Development)
-- `$Recycle.Bin`, `System Volume Information` (System)
-- `%TEMP%`, `%LOCALAPPDATA%\\Temp` (Temporary files)
-
-### Performance Tuning
-
-```csharp
-// Customize scanning behavior
-var engine = new Win32WalkerEngine(
-    maxConcurrency: Environment.ProcessorCount,     // Parallel tasks
-    batchInterval: TimeSpan.FromMilliseconds(100),  // Progress frequency
-    batchSize: 10000                                // Items per batch
-);
-```
-
-## Known Limitations
-
-- **Windows Only**: raw NTFS access and Win32 FindFirstFileEx require Windows
-- **MFT scan needs admin**: the app requests elevation (`highestAvailable`); without it, scans use the slower Win32 walker
-- **WebView2 Dependency**: Requires WebView2 runtime (bundled with Windows 11)
-- **Memory Scaling**: MFT scans hold per-record metadata in memory (~100-300MB for multi-million-file volumes)
-
-## Future Enhancements
-
-- **Explorer Drill-Down**: Virtual directory tree with on-demand loading
-- **Export Functionality**: Save results to CSV/JSON/PDF formats
-- **Inno Setup Installer**: One-click deployment with WebView2 runtime
-- **Multi-Drive Scanning**: Parallel scanning of multiple volumes
-- **Cloud Integration**: Export large files to cloud storage services
+- **Windows only.** Raw NTFS access and the Win32 enumeration APIs have no
+  portable equivalent.
+- **Fast scan needs administrator rights** and an NTFS volume; Windows prompts
+  each time, unless you started Topiary as administrator, in which case it reads
+  the volume in-process without a second prompt. The standard scan always works.
+- **Peak memory scales with file and folder count** — roughly 610 MB for a
+  1.8 M-file volume. Very large volumes will use more.
+- **Cloud placeholders** (OneDrive Files On-Demand) occupy almost nothing on disk
+  and are reported that way; their logical size can be far larger.
+- **Shadow copies and filesystem metadata** are real occupied space that no file
+  accounts for. Topiary shows the gap rather than folding it into a folder.
+- No export, no deletion from inside the app, no multi-drive scanning yet.
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-### Development Guidelines
-
-- Follow C# coding conventions and nullable reference types
-- Use `ConfigureAwait(false)` for library code
-- Write unit tests for new engine features
-- Update TypeScript types for UI changes
-- Test on Windows 10/11 with various drive sizes
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT — see [LICENSE](LICENSE).

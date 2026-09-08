@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ScanState, ToWebMessage } from './types';
+import type { DirectoryView, ScanMode, ScanState, SizeBasis, ToWebMessage } from './types';
 import { addMessageListener, hasBridge, postMessage } from './utils';
 
 interface AppStore extends ScanState {
@@ -7,41 +7,81 @@ interface AppStore extends ScanState {
   startScan: (path: string, excludes?: string[]) => void;
   cancelScan: () => void;
   openPath: (path: string) => void;
+  drillDown: (path: string) => void;
+  closeExplorer: () => void;
   requestDrives: () => void;
   requestApiKeyStatus: () => void;
+  requestAppInfo: () => void;
   browseForFolder: () => void;
+  setSizeBasis: (basis: SizeBasis) => void;
+  setUseFastScan: (enabled: boolean) => void;
   dismissError: () => void;
   reset: () => void;
   generateAIInsights: () => void;
+  requestAIPreview: () => void;
+  setAIConsent: (enabled: boolean) => void;
   setApiKey: (apiKey: string) => void;
   clearApiKey: () => void;
+  exportDiagnostics: () => void;
 
-  // Internal update methods
+  // Internal update method
   handleMessage: (message: ToWebMessage) => void;
+}
+
+const emptyProgress = {
+  filesScanned: 0,
+  dirsScanned: 0,
+  bytesTotal: 0,
+  allocatedBytesTotal: 0,
+  filesPerSec: 0,
+};
+
+/**
+ * The id of the AI request currently in flight. Answers carrying any other id
+ * belong to a scan the user has already moved on from and are dropped.
+ */
+let pendingAiRequestId: string | null = null;
+
+/**
+ * The drill-down currently awaited. A scan id is not enough here: a user clicking
+ * through folders issues many requests within one scan, and a slow answer to an
+ * earlier click would otherwise replace the folder they are now looking at — or
+ * reopen the panel after they closed it.
+ */
+let pendingDirectoryRequestId: string | null = null;
+
+function newRequestId(): string {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
 export const useStore = create<AppStore>((set, get) => ({
   // Initial state
+  appInfo: null,
+  scanId: null,
   isScanning: false,
   hasResults: false,
   currentPath: '',
   scanEngine: '',
+  scanEngineDetail: '',
+  useFastScan: false,
   drives: [],
-  progress: {
-    filesScanned: 0,
-    dirsScanned: 0,
-    bytesTotal: 0,
-    filesPerSec: 0,
-  },
+  sizeBasis: 'allocated',
+  progress: { ...emptyProgress },
+  coverage: null,
   topFolders: [],
   byExtension: [],
+  largestFiles: [],
+  explorer: null,
   error: null,
   elapsedMs: 0,
   aiInsights: [],
   aiStatus: 'idle',
   aiError: null,
+  aiConsent: false,
+  aiPreview: null,
   hasApiKey: null,
   apiKeySource: null,
+  diagnosticsPath: null,
 
   // Actions
   startScan: (path: string, excludes: string[] = []) => {
@@ -52,84 +92,138 @@ export const useStore = create<AppStore>((set, get) => ({
       return;
     }
 
+    const mode: ScanMode = get().useFastScan ? 'fast' : 'standard';
+    pendingAiRequestId = null;
+    pendingDirectoryRequestId = null;
+
     set({
+      // Cleared until the host answers with ScanStarted, which assigns the id
+      // that every later message for this scan has to carry.
+      scanId: null,
       isScanning: true,
       hasResults: false,
       currentPath: path,
       error: null,
-      progress: {
-        filesScanned: 0,
-        dirsScanned: 0,
-        bytesTotal: 0,
-        filesPerSec: 0,
-      },
+      progress: { ...emptyProgress },
+      coverage: null,
       topFolders: [],
       byExtension: [],
+      largestFiles: [],
+      explorer: null,
       elapsedMs: 0,
       aiInsights: [],
       aiStatus: 'idle',
       aiError: null,
+      aiPreview: null,
     });
 
-    postMessage({
-      type: 'StartScan',
-      path,
-      excludes,
-    });
+    postMessage({ type: 'StartScan', path, excludes, mode });
   },
 
   cancelScan: () => {
     set({ isScanning: false, error: null });
-    postMessage({ type: 'CancelScan' });
+    postMessage({ type: 'CancelScan', scanId: get().scanId });
   },
 
   openPath: (path: string) => {
     postMessage({ type: 'OpenPath', path });
   },
 
-  requestDrives: () => {
-    postMessage({ type: 'GetDrives' });
+  drillDown: (path: string) => {
+    const { scanId, explorer } = get();
+
+    if (!hasBridge()) {
+      // Browser preview: there is no filesystem to read, so synthesize the level
+      // from the sample data rather than leaving a spinner running forever.
+      set({ explorer: demoListing(path, get()) });
+      return;
+    }
+
+    const requestId = newRequestId();
+    pendingDirectoryRequestId = requestId;
+
+    set({
+      explorer: {
+        path,
+        parentPath: explorer?.parentPath ?? null,
+        folders: [],
+        files: [],
+        directFileBytes: 0,
+        truncatedEntries: 0,
+        error: null,
+        loading: true,
+      },
+    });
+    postMessage({ type: 'DrillDown', path, scanId, requestId });
   },
 
-  requestApiKeyStatus: () => {
-    postMessage({ type: 'GetApiKeyStatus' });
+  closeExplorer: () => {
+    // Forget the outstanding request too, so a late answer cannot reopen the panel.
+    pendingDirectoryRequestId = null;
+    set({ explorer: null });
   },
+
+  requestDrives: () => postMessage({ type: 'GetDrives' }),
+  requestApiKeyStatus: () => postMessage({ type: 'GetApiKeyStatus' }),
+  requestAppInfo: () => postMessage({ type: 'GetAppInfo' }),
 
   browseForFolder: () => {
     // Host shows a native folder dialog and answers with FolderPicked.
     postMessage({ type: 'BrowseForFolder' });
   },
 
-  dismissError: () => {
-    set({ error: null });
-  },
+  setSizeBasis: (sizeBasis: SizeBasis) => set({ sizeBasis }),
+  setUseFastScan: (useFastScan: boolean) => set({ useFastScan }),
+
+  dismissError: () => set({ error: null }),
 
   reset: () => {
+    pendingAiRequestId = null;
+    pendingDirectoryRequestId = null;
     set({
+      scanId: null,
       isScanning: false,
       hasResults: false,
       currentPath: '',
       scanEngine: '',
+      scanEngineDetail: '',
       error: null,
       elapsedMs: 0,
+      coverage: null,
       topFolders: [],
       byExtension: [],
+      largestFiles: [],
+      explorer: null,
       aiInsights: [],
       aiStatus: 'idle',
       aiError: null,
-      progress: { filesScanned: 0, dirsScanned: 0, bytesTotal: 0, filesPerSec: 0 },
+      aiPreview: null,
+      progress: { ...emptyProgress },
     });
     postMessage({ type: 'GetDrives' }); // refresh free-space numbers
   },
 
   generateAIInsights: () => {
+    const { scanId, aiConsent } = get();
+    if (!aiConsent) {
+      // Nothing is transmitted until the user has seen the payload and agreed.
+      set({ aiStatus: 'consent-required' });
+      return;
+    }
+    const requestId = newRequestId();
+    pendingAiRequestId = requestId;
     set({ aiStatus: 'loading', aiError: null });
-    postMessage({ type: 'GenerateAIInsights' });
+    postMessage({ type: 'GenerateAIInsights', scanId, requestId });
+  },
+
+  requestAIPreview: () => postMessage({ type: 'GetAIPreview', scanId: get().scanId }),
+
+  setAIConsent: (enabled: boolean) => {
+    postMessage({ type: 'SetAIConsent', enabled });
   },
 
   setApiKey: (apiKey: string) => {
-    // The host stores the key and answers with ApiKeyStatus. If the insights
-    // panel is currently waiting on a key, that reply resumes generation.
+    // The host stores the key and answers with ApiKeyStatus.
     postMessage({ type: 'SetApiKey', apiKey });
   },
 
@@ -138,28 +232,52 @@ export const useStore = create<AppStore>((set, get) => ({
     postMessage({ type: 'SetApiKey', apiKey: '' });
   },
 
+  exportDiagnostics: () => {
+    set({ diagnosticsPath: null });
+    postMessage({ type: 'ExportDiagnostics' });
+  },
+
   // Message handler
   handleMessage: (message: ToWebMessage) => {
+    const state = get();
+
+    // Every scan-scoped message must belong to the scan currently on screen.
+    // Without this a cancelled scan's last batch, or an AI answer for the
+    // previous drive, lands in the results the user is now looking at.
+    if ('scanId' in message && message.type !== 'ScanStarted') {
+      if (message.scanId !== null && message.scanId !== state.scanId) return;
+    }
+
     switch (message.type) {
       case 'ScanStarted':
-        set({ isScanning: true, currentPath: message.path, scanEngine: message.engine, error: null });
+        set({
+          scanId: message.scanId,
+          isScanning: true,
+          currentPath: message.path,
+          scanEngine: message.engine,
+          scanEngineDetail: message.engineDetail,
+          error: null,
+        });
         break;
 
       case 'ScanProgress':
-        set(() => ({
+        set({
           progress: {
             filesScanned: message.filesScanned,
             dirsScanned: message.dirsScanned,
             bytesTotal: message.bytesTotal,
+            allocatedBytesTotal: message.allocatedBytesTotal,
             filesPerSec: message.filesPerSec,
           },
-        }));
+        });
         break;
 
       case 'ScanBatch':
         set({
           topFolders: message.topFolders,
           byExtension: message.byExtension,
+          largestFiles: message.largestFiles,
+          coverage: message.coverage,
         });
         break;
 
@@ -168,13 +286,18 @@ export const useStore = create<AppStore>((set, get) => ({
           isScanning: false,
           hasResults: true,
           elapsedMs: message.elapsedMs,
+          coverage: message.coverage,
         });
         break;
 
       case 'ScanError':
+        // Only the host knows whether an error ended the scan. Guessing from the
+        // scan id got this wrong in both directions: a real failure left the UI
+        // spinning forever, and a "fell back to the standard scan" notice looked
+        // like the scan had stopped.
         set({
-          isScanning: false,
           error: message.message,
+          isScanning: message.terminal ? false : state.isScanning,
         });
         break;
 
@@ -182,31 +305,80 @@ export const useStore = create<AppStore>((set, get) => ({
         set({ drives: message.drives });
         break;
 
-      case 'AIInsights':
-        // Terminal states only — the panel never falls back to 'idle', which is
-        // what previously caused the auto-generate effect to retry in a loop.
+      case 'DirectoryListing':
+        if (message.requestId !== pendingDirectoryRequestId) return;
+        pendingDirectoryRequestId = null;
+        set({
+          explorer: {
+            path: message.path,
+            parentPath: message.parentPath,
+            folders: message.folders,
+            files: message.files,
+            directFileBytes: message.directFileBytes,
+            truncatedEntries: message.truncatedEntries,
+            error: message.error,
+            loading: false,
+          },
+        });
+        break;
+
+      case 'AIInsights': {
+        if (message.requestId !== null && message.requestId !== pendingAiRequestId) return;
+        pendingAiRequestId = null;
         set({
           aiInsights: message.insights,
           aiStatus: message.status === 'ok' ? 'done' : message.status,
           aiError: message.error ?? null,
         });
         break;
+      }
 
-      case 'ApiKeyStatus': {
-        const { hasResults, isScanning, aiStatus } = get();
-        set({ hasApiKey: message.hasKey, apiKeySource: message.source });
-        // A key arriving while the insights panel is waiting for one resumes
-        // generation. A key saved before any scan just sits ready — the panel's
-        // auto-generate effect picks it up after the next scan completes.
-        if (message.hasKey && hasResults && !isScanning && aiStatus === 'unavailable') {
+      case 'AIPreview':
+        set({ aiPreview: { endpoint: message.endpoint, model: message.model, payload: message.payload } });
+        break;
+
+      case 'AIConsentStatus':
+        set({ aiConsent: message.enabled });
+        // Consent just granted while the panel was asking for it: continue.
+        if (message.enabled && get().aiStatus === 'consent-required') {
           get().generateAIInsights();
+          break;
+        }
+        // Withdrawn while a request was in flight. The host cancels and answers,
+        // but the panel must not depend on that arriving to stop spinning.
+        if (!message.enabled && get().aiStatus === 'loading') {
+          pendingAiRequestId = null;
+          set({ aiStatus: 'consent-required', aiError: null });
         }
         break;
-      }
+
+      case 'ApiKeyStatus':
+        set({ hasApiKey: message.hasKey, apiKeySource: message.source });
+        break;
 
       case 'FolderPicked':
         // Native dialog result; null means the user cancelled.
         if (message.path) get().startScan(message.path);
+        break;
+
+      case 'AppInfo':
+        set({
+          appInfo: {
+            version: message.version,
+            isElevated: message.isElevated,
+            fastScanAvailable: message.fastScanAvailable,
+            webView2Version: message.webView2Version,
+          },
+          // Already elevated? Then the fast scan costs nothing extra, so default to it.
+          useFastScan: message.isElevated && message.fastScanAvailable ? true : get().useFastScan,
+        });
+        break;
+
+      case 'DiagnosticsExported':
+        set({
+          diagnosticsPath: message.path,
+          error: message.error ? `Could not export diagnostics: ${message.error}` : state.error,
+        });
         break;
     }
   },
@@ -217,87 +389,133 @@ addMessageListener((message: ToWebMessage) => {
   useStore.getState().handleMessage(message);
 });
 
+/** Builds one level of the sample tree for the browser preview. */
+function demoListing(path: string, state: ScanState): DirectoryView {
+  const prefix = path.endsWith('\\') ? path : path + '\\';
+  const isChildOf = (candidate: string) => {
+    if (!candidate.toLowerCase().startsWith(prefix.toLowerCase())) return false;
+    return !candidate.slice(prefix.length).includes('\\');
+  };
+
+  const folders = state.topFolders.filter((f) => isChildOf(f.path));
+  const files = state.largestFiles.filter((f) => isChildOf(f.path));
+  const segments = path.replace(/[\\/]+$/, '').split('\\');
+
+  return {
+    path,
+    parentPath: segments.length > 1 ? segments.slice(0, -1).join('\\') || segments[0] + '\\' : null,
+    folders,
+    files,
+    directFileBytes: files.reduce((sum, f) => sum + f.bytes, 0),
+    truncatedEntries: 0,
+    error:
+      folders.length === 0 && files.length === 0 ? 'The sample data does not go any deeper here.' : null,
+    loading: false,
+  };
+}
+
 // -----------------------------------------------------------------------
 // Browser demo mode: `npm run dev` + open /?demo to preview the UI with
 // realistic SAMPLE data when no WebView2 bridge exists. Never active in
 // the app — the desktop app always has the bridge and shows real drives.
 // -----------------------------------------------------------------------
-function demoSnapshot(): Partial<ScanState> {
+export function demoSnapshot(): Partial<ScanState> {
   const gb = (n: number) => Math.round(n * 1024 * 1024 * 1024);
+  const folder = (path: string, size: number, fileCount: number) => ({
+    path,
+    bytes: gb(size),
+    allocatedBytes: Math.round(gb(size) * 1.01),
+    fileCount,
+    measured: true,
+  });
+  const ext = (extension: string, size: number, fileCount: number) => ({
+    extension,
+    bytes: gb(size),
+    allocatedBytes: Math.round(gb(size) * 1.01),
+    fileCount,
+  });
+
   return {
+    scanId: 'demo',
     drives: [
+      // 385 GB used, of which the scan below attributes 381.4 GB to files. A demo
+      // where the scan total exceeds the drive's used space cannot happen on a real
+      // volume and makes the overview contradict itself.
       { root: 'C:\\', label: 'Sample System', totalBytes: gb(466), freeBytes: gb(81), format: 'NTFS' },
       { root: 'D:\\', label: 'Sample Data', totalBytes: gb(931), freeBytes: gb(412), format: 'NTFS' },
     ],
     isScanning: false,
     hasResults: true,
     currentPath: 'C:\\',
-    scanEngine: 'MFT fast scan',
+    scanEngine: 'Fast scan',
+    scanEngineDetail: 'NTFS master file table, read by an elevated helper process',
     elapsedMs: 4213,
-    progress: { filesScanned: 1599616, dirsScanned: 412223, bytesTotal: gb(385.2), filesPerSec: 379_500 },
+    progress: {
+      filesScanned: 1599616,
+      dirsScanned: 412223,
+      bytesTotal: gb(378.1),
+      allocatedBytesTotal: gb(381.4),
+      filesPerSec: 379_500,
+    },
+    coverage: {
+      excludedBytes: 0,
+      excludedFiles: 0,
+      excludedDirectories: 0,
+      unreadableDirectories: 0,
+      skippedReparsePoints: 0,
+      deduplicatedHardLinks: 0,
+      deduplicatedBytes: 0,
+      excludedRoots: [],
+      unreadableSamples: [],
+      countsHardLinksOnce: true,
+      allocatedSizeMeasured: true,
+      isComplete: true,
+      filesystemMetadataBytes: gb(2.6),
+    },
     topFolders: [
-      { path: 'C:\\Users\\Alden\\AppData\\Local', bytes: gb(98.9), fileCount: 330793 },
-      { path: 'C:\\Windows', bytes: gb(59.6), fileCount: 320871 },
-      { path: 'C:\\Program Files (x86)', bytes: gb(55.6), fileCount: 67277 },
-      { path: 'C:\\Windows\\Installer', bytes: gb(38.1), fileCount: 2292 },
-      { path: 'C:\\Users\\Alden\\AppData\\Roaming', bytes: gb(31.3), fileCount: 95060 },
-      { path: 'C:\\Users\\Alden\\Videos', bytes: gb(24.8), fileCount: 412 },
-      { path: 'C:\\Program Files', bytes: gb(22.4), fileCount: 88213 },
-      { path: 'C:\\Users\\Alden\\Documents', bytes: gb(18.7), fileCount: 20817 },
-      { path: 'C:\\Users\\Alden\\Downloads', bytes: gb(14.2), fileCount: 1932 },
-      { path: 'C:\\ProgramData', bytes: gb(11.9), fileCount: 42816 },
-      { path: 'C:\\Users\\Alden\\Pictures', bytes: gb(9.4), fileCount: 12733 },
-      { path: 'C:\\dev', bytes: gb(7.2), fileCount: 96214 },
+      folder('C:\\Users\\Alden\\AppData\\Local', 98.9, 330793),
+      folder('C:\\Windows', 59.6, 320871),
+      folder('C:\\Program Files (x86)', 55.6, 67277),
+      folder('C:\\Windows\\Installer', 38.1, 2292),
+      folder('C:\\Users\\Alden\\AppData\\Roaming', 31.3, 95060),
+      folder('C:\\Users\\Alden\\Videos', 24.8, 412),
+      folder('C:\\Program Files', 22.4, 88213),
+      folder('C:\\Users\\Alden\\Documents', 18.7, 20817),
+      folder('C:\\Users\\Alden\\Downloads', 14.2, 1932),
+      folder('C:\\ProgramData', 11.9, 42816),
+      folder('C:\\Users\\Alden\\Pictures', 9.4, 12733),
+      folder('C:\\dev', 7.2, 96214),
     ],
     byExtension: [
-      { extension: '.dll', bytes: gb(42.8), fileCount: 85230 },
-      { extension: '.msp', bytes: gb(34.6), fileCount: 172 },
-      { extension: '.vhdx', bytes: gb(33.1), fileCount: 7 },
-      { extension: '<no extension>', bytes: gb(24.4), fileCount: 146104 },
-      { extension: '.exe', bytes: gb(22.8), fileCount: 9636 },
-      { extension: '.mp4', bytes: gb(21.3), fileCount: 355 },
-      { extension: '.pak', bytes: gb(14.9), fileCount: 501 },
-      { extension: '.jpg', bytes: gb(8.6), fileCount: 10412 },
-      { extension: '.pdb', bytes: gb(7.7), fileCount: 3120 },
-      { extension: '.json', bytes: gb(5.2), fileCount: 210044 },
-      { extension: '.msi', bytes: gb(4.9), fileCount: 388 },
-      { extension: '.mp3', bytes: gb(4.1), fileCount: 2210 },
-      { extension: '.pdf', bytes: gb(3.8), fileCount: 1650 },
-      { extension: '.zip', bytes: gb(3.3), fileCount: 913 },
-      { extension: '.png', bytes: gb(2.9), fileCount: 44120 },
+      ext('.dll', 42.8, 85230),
+      ext('.msp', 34.6, 172),
+      ext('.vhdx', 33.1, 7),
+      ext('<no extension>', 24.4, 146104),
+      ext('.exe', 22.8, 9636),
+      ext('.mp4', 21.3, 355),
+      ext('.pak', 14.9, 501),
+      ext('.jpg', 8.6, 10412),
+      ext('.pdb', 7.7, 3120),
+      ext('.json', 5.2, 210044),
+      ext('.msi', 4.9, 388),
+      ext('.mp3', 4.1, 2210),
+      ext('.pdf', 3.8, 1650),
+      ext('.zip', 3.3, 913),
+      ext('.png', 2.9, 44120),
+    ],
+    largestFiles: [
+      { path: 'C:\\Users\\Alden\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx', bytes: gb(18.4), allocatedBytes: gb(18.4) },
+      { path: 'C:\\Users\\Alden\\Videos\\capture-2026-02-14.mp4', bytes: gb(9.1), allocatedBytes: gb(9.1) },
+      { path: 'C:\\hiberfil.sys', bytes: gb(6.4), allocatedBytes: gb(6.4) },
+      { path: 'C:\\pagefile.sys', bytes: gb(5.8), allocatedBytes: gb(5.8) },
+      { path: 'C:\\Users\\Alden\\Downloads\\ubuntu-24.04.iso', bytes: gb(5.1), allocatedBytes: gb(5.1) },
     ],
     hasApiKey: true,
     apiKeySource: 'stored',
-    aiStatus: 'done',
-    aiInsights: [
-      {
-        title: 'Windows Installer cache is unusually large',
-        description: 'C:\\Windows\\Installer holds 38 GB of .msp/.msi patch files — 8% of everything scanned. Orphaned patches from superseded updates are safe to remove.',
-        category: 'system',
-        potentialSavingsGB: 20,
-        priority: 'high',
-        action: 'Run PatchCleaner to detect and remove orphaned .msi/.msp patch files.',
-        path: 'C:\\Windows\\Installer',
-      },
-      {
-        title: 'Virtual disk images take 33 GB',
-        description: 'Seven .vhdx files (likely WSL or Docker) account for 33 GB. Virtual disks grow but never shrink on their own.',
-        category: 'development',
-        potentialSavingsGB: 15,
-        priority: 'medium',
-        action: 'Compact WSL disks with "wsl --manage <distro> --set-sparse true" or Docker Desktop\'s "Clean / Purge data".',
-        path: null,
-      },
-      {
-        title: 'Large video collection in user profile',
-        description: '21 GB of .mp4 files sit in Videos. With only 17% drive space free, cold media is the fastest big win.',
-        category: 'media',
-        potentialSavingsGB: 21,
-        priority: 'low',
-        action: 'Archive videos you rarely open to an external drive or cloud storage.',
-        path: 'C:\\Users\\Alden\\Videos',
-      },
-    ],
+    aiConsent: false,
+    aiStatus: 'idle',
+    aiInsights: [],
+    appInfo: { version: '1.0.0', isElevated: false, fastScanAvailable: true, webView2Version: 'demo' },
   };
 }
 

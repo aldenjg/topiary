@@ -5,6 +5,11 @@ name: Release
 #
 #   git tag v1.0.0
 #   git push origin v1.0.0
+#
+# Code signing runs when the repository has the signing secrets configured (see
+# docs/RELEASING.md). Without them the job still succeeds but produces an
+# UNSIGNED installer and marks the release as a draft, so an unsigned build can
+# never become "Latest" by accident.
 
 on:
   push:
@@ -12,6 +17,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  CI: "true"
 
 jobs:
   release:
@@ -25,15 +33,40 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Setup Node 20
+      - name: Setup Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: Topiary.UI/package-lock.json
 
-      - name: Run tests
+      - name: Run .NET tests
         run: dotnet test --configuration Release
+
+      - name: Run UI tests
+        working-directory: Topiary.UI
+        run: |
+          npm ci
+          npm run lint
+          npm test
+
+      - name: Import signing certificate
+        id: signing
+        shell: pwsh
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:SIGN_PFX_BASE64) {
+            Write-Warning "No signing certificate configured; the installer will be unsigned."
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "topiary-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          "TOPIARY_SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TOPIARY_SIGN_PFX_PASSWORD=$env:SIGN_PFX_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       # Inno Setup 6 is preinstalled on windows-latest runners.
       - name: Build installer
@@ -42,11 +75,23 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v")
           .\installer\build-installer.ps1 -Version $version
 
+      - name: Remove signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:TOPIARY_SIGN_PFX -and (Test-Path $env:TOPIARY_SIGN_PFX)) {
+            Remove-Item $env:TOPIARY_SIGN_PFX -Force
+          }
+
       - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" (Get-Item installer\output\TopiarySetup-*.exe).FullName `
+          $installer = (Get-Item installer\output\TopiarySetup-*.exe).FullName
+          $checksum = "$installer.sha256"
+          $draft = if ("${{ steps.signing.outputs.signed }}" -eq "true") { @() } else { @("--draft") }
+          gh release create "${{ github.ref_name }}" $installer $checksum `
             --title "Topiary ${{ github.ref_name }}" `
-            --generate-notes
+            --generate-notes `
+            @draft

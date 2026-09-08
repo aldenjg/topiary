@@ -79,9 +79,10 @@ public class OpenAIResponseParsingTests
             ScanPath: @"C:\",
             DriveTotalBytes: 500L * 1024 * 1024 * 1024,
             DriveFreeBytes: 50L * 1024 * 1024 * 1024,
-            TopFolders: new[] { new FolderStat(@"C:\Windows\Installer", 40L * 1024 * 1024 * 1024, 2000) },
-            ByExtension: new[] { new ExtStat(".msi", 30L * 1024 * 1024 * 1024, 300) },
-            Progress: new ScanProgress(1_000_000, 200_000, 400L * 1024 * 1024 * 1024));
+            TopFolders: new[] { new FolderStat(@"C:\Windows\Installer", 40L * 1024 * 1024 * 1024, 41L * 1024 * 1024 * 1024, 2000) },
+            ByExtension: new[] { new ExtStat(".msi", 30L * 1024 * 1024 * 1024, 30L * 1024 * 1024 * 1024, 300) },
+            Progress: new ScanProgress(1_000_000, 200_000, 400L * 1024 * 1024 * 1024, 405L * 1024 * 1024 * 1024),
+            CoverageSummary: ScanCoverage.Empty);
 
         var input = OpenAIService.BuildAnalysisInput(context);
 
@@ -102,7 +103,8 @@ public class OpenAIResponseParsingTests
             DriveFreeBytes: 0,
             TopFolders: Array.Empty<FolderStat>(),
             ByExtension: Array.Empty<ExtStat>(),
-            Progress: new ScanProgress(10, 2, 1024));
+            Progress: new ScanProgress(10, 2, 1024),
+            CoverageSummary: ScanCoverage.Empty);
 
         Assert.DoesNotContain("Drive capacity", OpenAIService.BuildAnalysisInput(context));
     }

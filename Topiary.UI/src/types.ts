@@ -1,37 +1,135 @@
-// Message types matching the C# definitions
+// Message types matching the C# definitions in Topiary.Desktop/Messages.cs.
+
+export type ScanMode = "standard" | "fast";
 
 export type FromWebMessage =
-  | { type: "StartScan"; path: string; excludes: string[] }
-  | { type: "CancelScan" }
+  | { type: "StartScan"; path: string; excludes: string[]; mode: ScanMode }
+  | { type: "CancelScan"; scanId: string | null }
   | { type: "OpenPath"; path: string }
-  | { type: "DrillDown"; path: string }
+  | { type: "DrillDown"; path: string; scanId: string | null; requestId: string }
   | { type: "GetDrives" }
-  | { type: "GenerateAIInsights" }
+  | { type: "GenerateAIInsights"; scanId: string | null; requestId: string }
+  | { type: "GetAIPreview"; scanId: string | null }
+  | { type: "SetAIConsent"; enabled: boolean }
   | { type: "SetApiKey"; apiKey: string }
   | { type: "GetApiKeyStatus" }
-  | { type: "BrowseForFolder" };
+  | { type: "BrowseForFolder" }
+  | { type: "GetAppInfo" }
+  | { type: "ExportDiagnostics" };
 
 export type ToWebMessage =
-  | { type: "ScanStarted"; path: string; engine: string }
-  | { type: "ScanProgress"; filesScanned: number; dirsScanned: number; bytesTotal: number; filesPerSec: number }
-  | { type: "ScanBatch"; topFolders: FolderStat[]; byExtension: ExtStat[]; timestamp: string }
-  | { type: "ScanComplete"; elapsedMs: number }
-  | { type: "ScanError"; message: string }
+  | { type: "ScanStarted"; scanId: string; path: string; engine: string; engineDetail: string }
+  | {
+      type: "ScanProgress";
+      scanId: string;
+      filesScanned: number;
+      dirsScanned: number;
+      bytesTotal: number;
+      allocatedBytesTotal: number;
+      filesPerSec: number;
+    }
+  | {
+      type: "ScanBatch";
+      scanId: string;
+      topFolders: FolderStat[];
+      byExtension: ExtStat[];
+      largestFiles: FileStat[];
+      coverage: Coverage;
+      timestamp: string;
+    }
+  | { type: "ScanComplete"; scanId: string; elapsedMs: number; coverage: Coverage }
+  /**
+   * `terminal` separates "the scan stopped here" from a notice raised while it
+   * continues (falling back to the standard scan, a setting that failed to save).
+   * Treating every error as terminal — or none of them — leaves the UI claiming a
+   * scan is still running when it is not.
+   */
+  | { type: "ScanError"; message: string; scanId: string | null; terminal: boolean }
   | { type: "Drives"; drives: DriveInfo[] }
-  | { type: "AIInsights"; status: AIInsightStatus; insights: AIInsight[]; error: string | null }
+  | {
+      type: "DirectoryListing";
+      scanId: string;
+      requestId: string;
+      path: string;
+      parentPath: string | null;
+      folders: FolderStat[];
+      files: FileStat[];
+      directFileBytes: number;
+      truncatedEntries: number;
+      error: string | null;
+    }
+  | {
+      type: "AIInsights";
+      status: AIInsightStatus;
+      insights: AIInsight[];
+      error: string | null;
+      scanId: string | null;
+      requestId: string | null;
+    }
+  | { type: "AIPreview"; scanId: string; endpoint: string; model: string; payload: string }
+  | { type: "AIConsentStatus"; enabled: boolean }
   | { type: "ApiKeyStatus"; hasKey: boolean; source: ApiKeySource }
-  | { type: "FolderPicked"; path: string | null };
+  | { type: "FolderPicked"; path: string | null }
+  | { type: "AppInfo"; version: string; isElevated: boolean; fastScanAvailable: boolean; webView2Version: string }
+  | { type: "DiagnosticsExported"; path: string | null; error: string | null };
+
+/**
+ * Which number the UI treats as "the size".
+ *
+ * `logical` is the file's length (Explorer's "Size"). `allocated` is the space the
+ * volume actually gave it (Explorer's "Size on disk") — smaller for sparse,
+ * compressed and cloud-placeholder files, larger for everything else because of
+ * cluster rounding. Only `allocated` can be compared against free space.
+ */
+export type SizeBasis = "logical" | "allocated";
 
 export interface FolderStat {
   path: string;
   bytes: number;
+  allocatedBytes: number;
   fileCount: number;
+  /**
+   * False when the scan never reached this folder — excluded, unreadable, outside
+   * the scan root, or created since. Its zeros mean "unknown", not "empty", and
+   * must never be rendered as a size.
+   */
+  measured: boolean;
 }
 
 export interface ExtStat {
   extension: string;
   bytes: number;
+  allocatedBytes: number;
   fileCount: number;
+}
+
+export interface FileStat {
+  path: string;
+  bytes: number;
+  allocatedBytes: number;
+}
+
+/** What the scan did and did not cover, so results can be labelled honestly. */
+export interface Coverage {
+  excludedBytes: number;
+  excludedFiles: number;
+  excludedDirectories: number;
+  unreadableDirectories: number;
+  skippedReparsePoints: number;
+  deduplicatedHardLinks: number;
+  deduplicatedBytes: number;
+  excludedRoots: string[];
+  unreadableSamples: string[];
+  countsHardLinksOnce: boolean;
+  allocatedSizeMeasured: boolean;
+  isComplete: boolean;
+  /**
+   * Space the filesystem spends on its own structures ($MFT, $LogFile, the change
+   * journal). Real occupied space that belongs to no visible file, so it explains
+   * part of the gap between the scan total and what Windows calls used. Zero for
+   * the standard walk, which cannot see inside the filesystem.
+   */
+  filesystemMetadataBytes: number;
 }
 
 export interface DriveInfo {
@@ -42,14 +140,33 @@ export interface DriveInfo {
   format: string;
 }
 
-/** Result status reported by the host: distinguishes "no API key" from failure. */
-export type AIInsightStatus = "ok" | "unavailable" | "error";
+export interface AppInfo {
+  version: string;
+  isElevated: boolean;
+  fastScanAvailable: boolean;
+  webView2Version: string;
+}
+
+/** One level of the folder tree, for drill-down. */
+export interface DirectoryView {
+  path: string;
+  parentPath: string | null;
+  folders: FolderStat[];
+  files: FileStat[];
+  directFileBytes: number;
+  truncatedEntries: number;
+  error: string | null;
+  loading: boolean;
+}
+
+/** Result status reported by the host. */
+export type AIInsightStatus = "ok" | "unavailable" | "error" | "consent-required";
 
 /** Where the host's active OpenAI key comes from. Saved-in-app keys beat the env var. */
 export type ApiKeySource = "stored" | "environment" | "none";
 
-/** UI-side lifecycle of the insights panel. Never returns to "idle" until a new scan. */
-export type AIPanelStatus = "idle" | "loading" | "done" | "unavailable" | "error";
+/** UI-side lifecycle of the insights panel. Generation is never automatic. */
+export type AIPanelStatus = "idle" | "loading" | "done" | "unavailable" | "error" | "consent-required";
 
 export interface AIInsight {
   title: string;
@@ -63,27 +180,47 @@ export interface AIInsight {
   path: string | null;
 }
 
+/** Exactly what would be transmitted, shown before anything is sent. */
+export interface AIPreview {
+  endpoint: string;
+  model: string;
+  payload: string;
+}
+
 export interface ScanState {
+  appInfo: AppInfo | null;
+  /** Identifies the active scan. Messages for any other scan are discarded. */
+  scanId: string | null;
   isScanning: boolean;
   hasResults: boolean;
   currentPath: string;
   scanEngine: string;
+  scanEngineDetail: string;
+  useFastScan: boolean;
   drives: DriveInfo[];
+  sizeBasis: SizeBasis;
   progress: {
     filesScanned: number;
     dirsScanned: number;
     bytesTotal: number;
+    allocatedBytesTotal: number;
     filesPerSec: number;
   };
+  coverage: Coverage | null;
   topFolders: FolderStat[];
   byExtension: ExtStat[];
+  largestFiles: FileStat[];
+  explorer: DirectoryView | null;
   error: string | null;
   elapsedMs: number;
   aiInsights: AIInsight[];
   aiStatus: AIPanelStatus;
   aiError: string | null;
+  aiConsent: boolean;
+  aiPreview: AIPreview | null;
   /** Whether the host has an OpenAI key available; null until reported. */
   hasApiKey: boolean | null;
   /** Source of the active key; null until reported. */
   apiKeySource: ApiKeySource | null;
+  diagnosticsPath: string | null;
 }

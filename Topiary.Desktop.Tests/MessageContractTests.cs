@@ -18,13 +18,24 @@ public class MessageContractTests
     [Fact]
     public void StartScan_DeserializesFromWebPayload()
     {
-        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": ["node_modules"] }""";
+        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": ["node_modules"], "mode": "fast" }""";
 
         var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
 
         var start = Assert.IsType<StartScanMessage>(message);
         Assert.Equal("C:\\", start.path);
         Assert.Equal(new[] { "node_modules" }, start.excludes);
+        Assert.Equal("fast", start.mode);
+    }
+
+    [Fact]
+    public void StartScan_ModeIsOptional_AndDefaultsToTheUnprivilegedScan()
+    {
+        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": [] }""";
+
+        var start = Assert.IsType<StartScanMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Null(start.mode);
     }
 
     [Fact]
@@ -41,9 +52,7 @@ public class MessageContractTests
     [Fact]
     public void GetApiKeyStatus_DeserializesFromWebPayload()
     {
-        const string json = """{ "type": "GetApiKeyStatus" }""";
-
-        var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
+        var message = JsonSerializer.Deserialize<FromWebMessage>("""{ "type": "GetApiKeyStatus" }""", Options);
 
         Assert.IsType<GetApiKeyStatusMessage>(message);
     }
@@ -51,11 +60,41 @@ public class MessageContractTests
     [Fact]
     public void BrowseForFolder_DeserializesFromWebPayload()
     {
-        const string json = """{ "type": "BrowseForFolder" }""";
-
-        var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
+        var message = JsonSerializer.Deserialize<FromWebMessage>("""{ "type": "BrowseForFolder" }""", Options);
 
         Assert.IsType<BrowseForFolderMessage>(message);
+    }
+
+    [Fact]
+    public void DrillDown_CarriesTheScanItBelongsTo()
+    {
+        const string json = """{ "type": "DrillDown", "path": "C:\\Windows", "scanId": "abc123" }""";
+
+        var drill = Assert.IsType<DrillDownMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Equal(@"C:\Windows", drill.path);
+        Assert.Equal("abc123", drill.scanId);
+    }
+
+    [Fact]
+    public void GenerateAIInsights_CarriesScanAndRequestIds()
+    {
+        const string json = """{ "type": "GenerateAIInsights", "scanId": "scan-1", "requestId": "req-9" }""";
+
+        var generate = Assert.IsType<GenerateAIInsightsMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Equal("scan-1", generate.scanId);
+        Assert.Equal("req-9", generate.requestId);
+    }
+
+    [Fact]
+    public void SetAIConsent_DeserializesFromWebPayload()
+    {
+        const string json = """{ "type": "SetAIConsent", "enabled": true }""";
+
+        var consent = Assert.IsType<SetAIConsentMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.True(consent.enabled);
     }
 
     [Fact]
@@ -88,7 +127,9 @@ public class MessageContractTests
         var message = new AIInsightsMessage(
             "ok",
             new[] { new AIInsightDto("Title", "Desc", "cache", 1.5, "high", "Do it.", @"C:\Temp") },
-            null);
+            null,
+            scanId: "scan-1",
+            requestId: "req-1");
 
         var json = JsonSerializer.Serialize<ToWebMessage>(message, Options);
 
@@ -96,6 +137,8 @@ public class MessageContractTests
         var root = doc.RootElement;
         Assert.Equal("AIInsights", root.GetProperty("type").GetString());
         Assert.Equal("ok", root.GetProperty("status").GetString());
+        Assert.Equal("scan-1", root.GetProperty("scanId").GetString());
+        Assert.Equal("req-1", root.GetProperty("requestId").GetString());
 
         var insight = root.GetProperty("insights")[0];
         Assert.Equal("Title", insight.GetProperty("title").GetString());
@@ -115,13 +158,112 @@ public class MessageContractTests
     }
 
     [Fact]
-    public void ScanProgress_SerializesNumbersUnquoted()
+    public void ScanProgress_CarriesBothSizeBasesAndItsScanId()
     {
         var json = JsonSerializer.Serialize<ToWebMessage>(
-            new ScanProgressMessage(1000, 200, 3000, 125.5), Options);
+            new ScanProgressMessage("scan-7", 1000, 200, 3000, 4096, 125.5), Options);
 
         using var doc = JsonDocument.Parse(json);
-        Assert.Equal(1000, doc.RootElement.GetProperty("filesScanned").GetInt64());
-        Assert.Equal(125.5, doc.RootElement.GetProperty("filesPerSec").GetDouble());
+        var root = doc.RootElement;
+        Assert.Equal("scan-7", root.GetProperty("scanId").GetString());
+        Assert.Equal(1000, root.GetProperty("filesScanned").GetInt64());
+        Assert.Equal(3000, root.GetProperty("bytesTotal").GetInt64());
+        Assert.Equal(4096, root.GetProperty("allocatedBytesTotal").GetInt64());
+        Assert.Equal(125.5, root.GetProperty("filesPerSec").GetDouble());
+    }
+
+    [Fact]
+    public void ScanComplete_ReportsCoverageSoTheUiCanLabelPartialResults()
+    {
+        var coverage = new CoverageDto(
+            ExcludedBytes: 1024, ExcludedFiles: 2, ExcludedDirectories: 1,
+            UnreadableDirectories: 3, SkippedReparsePoints: 4,
+            DeduplicatedHardLinks: 5, DeduplicatedBytes: 500,
+            ExcludedRoots: new[] { @"C:\Excluded" },
+            UnreadableSamples: new[] { @"C:\System Volume Information" },
+            CountsHardLinksOnce: true, AllocatedSizeMeasured: true, IsComplete: false);
+
+        var json = JsonSerializer.Serialize<ToWebMessage>(new ScanCompleteMessage("scan-3", 1234, coverage), Options);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal("ScanComplete", root.GetProperty("type").GetString());
+        Assert.Equal("scan-3", root.GetProperty("scanId").GetString());
+
+        var reported = root.GetProperty("coverage");
+        Assert.False(reported.GetProperty("isComplete").GetBoolean());
+        Assert.Equal(3, reported.GetProperty("unreadableDirectories").GetInt64());
+        Assert.Equal(@"C:\Excluded", reported.GetProperty("excludedRoots")[0].GetString());
+    }
+
+    [Fact]
+    public void DirectoryListing_SerializesFoldersFilesAndTheWayBackUp()
+    {
+        var message = new DirectoryListingMessage(
+            "scan-2",
+            "req-7",
+            @"C:\Users\Someone",
+            @"C:\Users",
+            new[] { new FolderStatDto(@"C:\Users\Someone\AppData", 900, 1000, 40, Measured: true) },
+            new[] { new FileStatDto(@"C:\Users\Someone\big.iso", 700, 704) },
+            directFileBytes: 700,
+            truncatedEntries: 0,
+            error: null);
+
+        var json = JsonSerializer.Serialize<ToWebMessage>(message, Options);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal("DirectoryListing", root.GetProperty("type").GetString());
+        Assert.Equal(@"C:\Users", root.GetProperty("parentPath").GetString());
+        Assert.Equal(900, root.GetProperty("folders")[0].GetProperty("bytes").GetInt64());
+        Assert.Equal(704, root.GetProperty("files")[0].GetProperty("allocatedBytes").GetInt64());
+
+        // A scan id alone cannot tell two drill-downs within one scan apart, so the
+        // answer has to say which request it belongs to.
+        Assert.Equal("req-7", root.GetProperty("requestId").GetString());
+    }
+
+    [Fact]
+    public void DrillDown_CarriesItsOwnRequestId()
+    {
+        const string json = """{ "type": "DrillDown", "path": "C:\\Users", "scanId": "s1", "requestId": "r9" }""";
+
+        var drill = Assert.IsType<DrillDownMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Equal("r9", drill.requestId);
+    }
+
+    [Fact]
+    public void ScanError_DistinguishesTerminalFailuresFromNotices()
+    {
+        var fatal = JsonSerializer.Serialize<ToWebMessage>(
+            new ScanErrorMessage("Scan error: volume disconnected", "scan-1"), Options);
+        using (var doc = JsonDocument.Parse(fatal))
+        {
+            // A failure ends the scan unless the host says otherwise.
+            Assert.True(doc.RootElement.GetProperty("terminal").GetBoolean());
+        }
+
+        var notice = JsonSerializer.Serialize<ToWebMessage>(
+            new ScanErrorMessage("Fell back to the standard scan.", "scan-1", terminal: false), Options);
+        using (var doc = JsonDocument.Parse(notice))
+        {
+            Assert.False(doc.RootElement.GetProperty("terminal").GetBoolean());
+            Assert.Equal("scan-1", doc.RootElement.GetProperty("scanId").GetString());
+        }
+    }
+
+    [Fact]
+    public void AppInfo_TellsTheUiWhetherFastScanningIsWorthOffering()
+    {
+        var json = JsonSerializer.Serialize<ToWebMessage>(
+            new AppInfoMessage("1.2.3", isElevated: false, fastScanAvailable: true, webView2Version: "126.0.1"), Options);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal("1.2.3", root.GetProperty("version").GetString());
+        Assert.False(root.GetProperty("isElevated").GetBoolean());
+        Assert.True(root.GetProperty("fastScanAvailable").GetBoolean());
     }
 }

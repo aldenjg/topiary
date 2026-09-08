@@ -6,74 +6,81 @@ namespace Topiary.Engine;
 
 internal static class Win32
 {
-    internal const int MAX_PATH = 260;
-    internal const int FIND_FIRST_EX_LARGE_FETCH = 2;
+    internal const uint FILE_LIST_DIRECTORY = 0x0001;
+    internal const uint FILE_SHARE_READ = 0x1;
+    internal const uint FILE_SHARE_WRITE = 0x2;
+    internal const uint FILE_SHARE_DELETE = 0x4;
+    internal const uint OPEN_EXISTING = 3;
+    internal const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+
+    internal const int ERROR_ACCESS_DENIED = 5;
+    internal const int ERROR_NO_MORE_FILES = 18;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    internal static extern SafeFindHandle FindFirstFileEx(
+    internal static extern SafeFileHandle CreateFileW(
         string lpFileName,
-        FINDEX_INFO_LEVELS fInfoLevelId,
-        out WIN32_FIND_DATA lpFindFileData,
-        FINDEX_SEARCH_OPS fSearchOp,
-        IntPtr lpSearchFilter,
-        int dwAdditionalFlags);
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    internal static extern bool FindNextFile(SafeFindHandle hFindFile, out WIN32_FIND_DATA lpFindFileData);
+    /// <summary>
+    /// Bulk directory enumeration. Unlike FindFirstFileEx this reports
+    /// <c>AllocationSize</c> (the clusters the volume actually gave the file) and
+    /// <c>FileId</c> (which identifies hard links to the same data), both of which
+    /// Topiary needs to report disk usage honestly.
+    /// </summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool GetFileInformationByHandleEx(
+        SafeFileHandle hFile,
+        FILE_INFO_BY_HANDLE_CLASS infoClass,
+        IntPtr lpFileInformation,
+        uint dwBufferSize);
 
-    [DllImport("kernel32.dll")]
-    internal static extern bool FindClose(IntPtr hFindFile);
-
-    internal enum FINDEX_INFO_LEVELS
+    internal enum FILE_INFO_BY_HANDLE_CLASS
     {
-        FindExInfoStandard = 0,
-        FindExInfoBasic = 1,
-        FindExInfoMaxInfoLevel = 2
+        FileIdBothDirectoryInfo = 10,
+        FileIdBothDirectoryRestartInfo = 11,
     }
 
-    internal enum FINDEX_SEARCH_OPS
+    /// <summary>
+    /// Field offsets inside FILE_ID_BOTH_DIR_INFO. The struct is variable-length
+    /// (the name is a trailing array), so it is read by offset rather than marshalled.
+    /// </summary>
+    internal static class IdBothDirInfo
     {
-        FindExSearchNameMatch = 0,
-        FindExSearchLimitToDirectories = 1,
-        FindExSearchLimitToDevices = 2,
-        FindExSearchMaxSearchOp = 3
+        internal const int NextEntryOffset = 0;   // ULONG
+        internal const int EndOfFile = 40;        // LARGE_INTEGER  (logical size)
+        internal const int AllocationSize = 48;   // LARGE_INTEGER  (size on disk)
+        internal const int FileAttributes = 56;   // ULONG
+        internal const int FileNameLength = 60;   // ULONG, in bytes
+        internal const int FileId = 96;           // LARGE_INTEGER
+        internal const int FileName = 104;        // WCHAR[]
+        internal const int MinimumSize = 104;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    internal struct WIN32_FIND_DATA
+    /// <summary>Prefixes a fully-qualified path with \\?\ so paths longer than MAX_PATH work.</summary>
+    internal static string ToExtendedLengthPath(string path)
     {
-        public FileAttributes dwFileAttributes;
-        public FILETIME ftCreationTime;
-        public FILETIME ftLastAccessTime;
-        public FILETIME ftLastWriteTime;
-        public uint nFileSizeHigh;
-        public uint nFileSizeLow;
-        public uint dwReserved0;
-        public uint dwReserved1;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = MAX_PATH)]
-        public string cFileName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
-        public string cAlternateFileName;
-
-        public long FileSize => ((long)nFileSizeHigh << 32) | nFileSizeLow;
-        public bool IsDirectory => (dwFileAttributes & FileAttributes.Directory) != 0;
-        public bool IsReparsePoint => (dwFileAttributes & FileAttributes.ReparsePoint) != 0;
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + path.Substring(2);
+        return @"\\?\" + path;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct FILETIME
+    /// <summary>Opens a directory for enumeration. Returns an invalid handle on denial.</summary>
+    internal static SafeFileHandle OpenDirectory(string path)
     {
-        public uint dwLowDateTime;
-        public uint dwHighDateTime;
-    }
-}
-
-internal sealed class SafeFindHandle : SafeHandleZeroOrMinusOneIsInvalid
-{
-    public SafeFindHandle() : base(true) { }
-
-    protected override bool ReleaseHandle()
-    {
-        return Win32.FindClose(handle);
+        return CreateFileW(
+            ToExtendedLengthPath(path),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            IntPtr.Zero);
     }
 }

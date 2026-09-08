@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -16,4 +17,10 @@ export default defineConfig({
     },
   },
   base: '',  // Use empty base for better file:// compatibility
+  test: {
+    // The store and the bridge helpers both touch `window`, so they need a DOM.
+    environment: 'jsdom',
+    setupFiles: ['./src/test/setup.ts'],
+    include: ['src/**/*.test.ts'],
+  },
 })

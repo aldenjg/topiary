@@ -33,6 +33,14 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
+; Version metadata Windows shows in the file properties and in Programs & Features.
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppName} Disk Space Analyzer Setup
+VersionInfoProductName={#AppName}
+; Topiary itself never runs elevated; the installer needs admin only to write to
+; Program Files, and the installed app is launched as the invoking user.
+PrivilegesRequired=admin
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -53,7 +61,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; \
   StatusMsg: "Installing Microsoft WebView2 runtime..."; Check: not IsWebView2Installed
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser: the installer is elevated, the app must not be. Topiary asks
+; for administrator rights per fast scan, in a separate helper process.
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; \
+  Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 // The Evergreen WebView2 runtime registers its version ("pv") under this

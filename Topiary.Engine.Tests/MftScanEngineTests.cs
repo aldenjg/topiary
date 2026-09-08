@@ -110,16 +110,263 @@ public class MftScanEngineTests
         Assert.Null(records.Name[2]);
     }
 
-    // ------------------------------------------------------------------
-    // Real-volume integration (requires admin + NTFS; self-skips otherwise.
-    // GitHub Actions runners are elevated, so CI exercises these for real.)
-    // ------------------------------------------------------------------
+    [Fact]
+    public void ParseRecord_ReadsAllocatedSizeSeparatelyFromLogicalSize()
+    {
+        // A sparse or compressed file occupies fewer clusters than its length;
+        // reporting only the length is what made totals untrustworthy.
+        var record = BuildSyntheticFileRecord(
+            fileName: "sparse.vhdx",
+            parentFrn: 5,
+            dataSize: 10_000_000,
+            isDirectory: false,
+            allocatedSize: 65_536);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 3, records);
+
+        Assert.Equal(10_000_000, records.Size[3]);
+        Assert.Equal(65_536, records.Alloc[3]);
+        Assert.Equal(10_000_000, records.ParsedBytes);
+        Assert.Equal(65_536, records.ParsedAllocatedBytes);
+    }
 
     [Fact]
+    public void ParseRecord_CountsAlternateDataStreamsTowardsAllocatedSize()
+    {
+        var record = BuildSyntheticFileRecord(
+            fileName: "download.exe",
+            parentFrn: 5,
+            dataSize: 4096,
+            isDirectory: false,
+            allocatedSize: 4096,
+            alternateStreamName: "Zone.Identifier",
+            alternateStreamAllocated: 4096);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 4, records);
+
+        // Explorer's "Size" only sees the main stream...
+        Assert.Equal(4096, records.Size[4]);
+        // ...but both streams take clusters off the volume.
+        Assert.Equal(8192, records.Alloc[4]);
+    }
+
+    [Fact]
+    public void ParseRecord_SparseFileReportsWhatItActuallyOccupies()
+    {
+        // A 10 MB sparse file with 64 KB written. NTFS keeps the covered range in
+        // AllocatedSize and the real figure in TotalAllocatedSize; reading the
+        // former reported this file as using 10 MB of disk it does not use.
+        const ushort AttributeSparse = 0x8000;
+        var record = BuildSyntheticFileRecord(
+            fileName: "disk.vhdx",
+            parentFrn: 5,
+            dataSize: 10_000_000,
+            isDirectory: false,
+            allocatedSize: 10_002_432,
+            dataAttributeFlags: AttributeSparse,
+            totalAllocatedSize: 65_536);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 3, records);
+
+        Assert.Equal(10_000_000, records.Size[3]);
+        Assert.Equal(65_536, records.Alloc[3]);
+    }
+
+    [Fact]
+    public void ParseRecord_CompressedFileReportsTheCompressedSize()
+    {
+        const ushort AttributeCompressed = 0x0001;
+        var record = BuildSyntheticFileRecord(
+            fileName: "archive.log",
+            parentFrn: 5,
+            dataSize: 5_000_000,
+            isDirectory: false,
+            allocatedSize: 5_001_216,
+            dataAttributeFlags: AttributeCompressed,
+            totalAllocatedSize: 1_048_576);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 4, records);
+
+        Assert.Equal(1_048_576, records.Alloc[4]);
+    }
+
+    [Fact]
+    public void ParseRecord_OrdinaryFileStillUsesTheOrdinaryAllocationField()
+    {
+        var record = BuildSyntheticFileRecord(
+            fileName: "plain.bin",
+            parentFrn: 5,
+            dataSize: 100_000,
+            isDirectory: false,
+            allocatedSize: 102_400);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 5, records);
+
+        Assert.Equal(102_400, records.Alloc[5]);
+    }
+
+    [Fact]
+    public void ParseRecord_RetainsEveryHardLinkNotJustThePreferredOne()
+    {
+        // The same file linked into two directories. Keeping only the "best" name
+        // meant a scan rooted at the other directory saw no file at all — and
+        // reported complete coverage while doing it.
+        var record = BuildSyntheticFileRecord(
+            fileName: "shared.dll",
+            parentFrn: 100,
+            dataSize: 4096,
+            isDirectory: false,
+            allocatedSize: 4096,
+            secondLink: (Parent: 200, Name: "shared.dll"));
+
+        var records = new MftScanEngine.MftRecords(300);
+        MftScanEngine.ParseRecord(record, 42, records);
+
+        Assert.True(records.HasMultipleLinks(42));
+
+        var links = records.GetLinks(42);
+        Assert.Equal(2, links.Count);
+        Assert.Contains(links, l => l.Parent == 100);
+        Assert.Contains(links, l => l.Parent == 200);
+    }
+
+    [Fact]
+    public void ParseRecord_DoesNotTreatAnEightDotThreeAliasAsASecondLink()
+    {
+        // A DOS name is another spelling of the same directory entry, not another
+        // place the file lives.
+        var record = BuildSyntheticFileRecord(
+            fileName: "LongFileName.txt",
+            parentFrn: 100,
+            dataSize: 1024,
+            isDirectory: false,
+            allocatedSize: 4096);
+
+        var records = new MftScanEngine.MftRecords(300);
+        MftScanEngine.ParseRecord(record, 7, records);
+
+        Assert.False(records.HasMultipleLinks(7));
+        Assert.Single(records.GetLinks(7));
+    }
+
+    [Fact]
+    public void ParseRecord_ExtensionRecordAddsToTheBaseAllocationRatherThanReplacingIt()
+    {
+        var records = new MftScanEngine.MftRecords(50);
+
+        // Base record: main stream plus an alternate stream, 8 KB on disk.
+        var baseRecord = BuildSyntheticFileRecord(
+            fileName: "big.bin",
+            parentFrn: 5,
+            dataSize: 4096,
+            isDirectory: false,
+            allocatedSize: 4096,
+            alternateStreamName: "Zone.Identifier",
+            alternateStreamAllocated: 4096);
+        MftScanEngine.ParseRecord(baseRecord, 20, records);
+        Assert.Equal(8192, records.Alloc[20]);
+
+        // A further stream that overflowed into an extension record. Assignment
+        // here discarded the 8 KB already accounted for.
+        var extension = BuildSyntheticFileRecord(
+            fileName: "big.bin",
+            parentFrn: 5,
+            dataSize: -1,
+            isDirectory: false,
+            alternateStreamName: "SmartScreen",
+            alternateStreamAllocated: 4096,
+            baseFileRecord: 20);
+        MftScanEngine.ParseRecord(extension, 21, records);
+
+        Assert.Equal(12_288, records.Alloc[20]);
+    }
+
+    [Fact]
+    public void ParseRecord_ResidentFileOccupiesNoClusters()
+    {
+        // Tiny files live inside their MFT record. They take no clusters of their
+        // own, which is exactly what "size on disk" reports for them.
+        var record = NewRecordHeader();
+        var offset = 0x40;
+        var nameBytes = Encoding.Unicode.GetBytes("tiny.txt");
+        var valueLength = 0x42 + nameBytes.Length;
+        var attrLength = Align8(0x18 + valueLength);
+        WriteU32(record, offset, 0x30);
+        WriteU32(record, offset + 0x04, (uint)attrLength);
+        WriteU32(record, offset + 0x10, (uint)valueLength);
+        WriteU16(record, offset + 0x14, 0x18);
+        var v = offset + 0x18;
+        WriteU64(record, v, 5UL);
+        record[v + 0x40] = (byte)"tiny.txt".Length;
+        record[v + 0x41] = 1;
+        nameBytes.CopyTo(record, v + 0x42);
+        offset += attrLength;
+
+        WriteU32(record, offset, 0x80);      // resident $DATA
+        WriteU32(record, offset + 0x04, 0x20);
+        record[offset + 0x08] = 0;           // resident
+        record[offset + 0x09] = 0;           // unnamed
+        WriteU32(record, offset + 0x10, 40); // value length = logical size
+        WriteU16(record, offset + 0x14, 0x18);
+        offset += 0x20;
+
+        WriteU32(record, offset, 0xFFFFFFFF);
+        offset += 8;
+        WriteU32(record, 0x18, (uint)offset);
+        SealFixups(record);
+
+        var records = new MftScanEngine.MftRecords(10);
+        MftScanEngine.ParseRecord(record, 6, records);
+
+        Assert.Equal(40, records.Size[6]);
+        Assert.Equal(0, records.Alloc[6]);
+    }
+
+    [Fact]
+    public void ParseRecord_KeepsThePrimaryLinkFirstSoPathsStayStable()
+    {
+        // Link order matters: aggregation attributes the file to the first link
+        // inside the scan, and the reported path is built from that same link.
+        var record = BuildSyntheticFileRecord(
+            fileName: "primary.dll",
+            parentFrn: 100,
+            dataSize: 4096,
+            isDirectory: false,
+            allocatedSize: 4096,
+            secondLink: (Parent: 200, Name: "alias.dll"));
+
+        var records = new MftScanEngine.MftRecords(300);
+        MftScanEngine.ParseRecord(record, 9, records);
+
+        var links = records.GetLinks(9);
+        Assert.Equal(100, links[0].Parent);
+        Assert.Equal("primary.dll", links[0].Name);
+        Assert.Equal(200, links[1].Parent);
+        Assert.Equal("alias.dll", links[1].Name);
+
+        // The flat arrays keep the preferred name, which is what a whole-volume
+        // scan uses; the link list is what makes a subtree scan correct.
+        Assert.Equal("primary.dll", records.Name[9]);
+        Assert.Equal(100, records.Parent[9]);
+    }
+
+    // ------------------------------------------------------------------
+    // Real-volume integration (requires admin + NTFS). These report as SKIPPED
+    // when the environment cannot support them — a silent `return` used to make
+    // an unrun test indistinguishable from a passing one.
+    // GitHub Actions runners are elevated, so CI exercises these for real.
+    // ------------------------------------------------------------------
+
+    [SkippableFact]
     public async Task MftScan_SystemDrive_CompletesWithPlausibleRecursiveTotals()
     {
-        if (!MftScanEngine.IsSupported(@"C:\"))
-            return; // not elevated or not NTFS — covered in CI
+        Skip.IfNot(MftScanEngine.IsSupported(@"C:\"),
+            "Raw MFT access needs an elevated process on an NTFS volume.");
 
         var engine = new MftScanEngine();
         var request = new ScanRequest(@"C:\", Array.Empty<string>());
@@ -141,13 +388,36 @@ public class MftScanEngineTests
         var windows = final.TopFolders.FirstOrDefault(f => string.Equals(f.Path, @"C:\Windows", StringComparison.OrdinalIgnoreCase));
         Assert.NotNull(windows);
         Assert.True(windows!.Bytes > 1_000_000_000L, $"C:\\Windows reported only {windows.Bytes} bytes — sizes are not recursive");
+
+        // WinSxS is no longer hidden behind a hard-coded exclusion: one MFT record
+        // is one file, so its hard links to System32 are already counted once.
+        Assert.True(final.Coverage.CountsHardLinksOnce);
+        Assert.True(final.Coverage.AllocatedSizeMeasured);
+        Assert.Equal(0, final.Coverage.UnreadableDirectories);
+
+        // Both size bases are reported, and neither is a copy of the other.
+        Assert.True(final.AllocatedBytesTotal > 0);
+
+        // The scan must fit inside the volume it came from.
+        var drive = new DriveInfo("C:\\");
+        Assert.True(final.AllocatedBytesTotal <= drive.TotalSize,
+            $"allocated {final.AllocatedBytesTotal} exceeds the volume's {drive.TotalSize} bytes");
+
+        // Largest individual files, for the "what exactly is big?" question.
+        Assert.NotEmpty(final.LargestFiles);
+        Assert.True(final.LargestFiles[0].Bytes >= final.LargestFiles[^1].Bytes);
+
+        // Full folder index for drill-down.
+        Assert.NotNull(final.Index);
+        Assert.True(final.Index!.FolderCount > 100);
+        Assert.NotNull(final.Index.TryGetFolder(@"C:\Windows"));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task MftScan_Subtree_ResolvesRootAndFiltersToIt()
     {
-        if (!MftScanEngine.IsSupported(@"C:\"))
-            return; // not elevated or not NTFS — covered in CI
+        Skip.IfNot(MftScanEngine.IsSupported(@"C:\"),
+            "Raw MFT access needs an elevated process on an NTFS volume.");
 
         var engine = new MftScanEngine();
         var request = new ScanRequest(@"C:\Windows", Array.Empty<string>());
@@ -161,6 +431,124 @@ public class MftScanEngineTests
         Assert.True(final!.FilesScanned > 1_000, $"implausibly few files under C:\\Windows: {final.FilesScanned}");
         Assert.All(final.TopFolders, f =>
             Assert.StartsWith(@"C:\Windows\", f.Path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // ------------------------------------------------------------------
+    // Coverage accounting (aggregation over synthetic records, no admin needed)
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void Aggregate_SparseMetafileDoesNotCountItsWholeRangeAsOccupied()
+    {
+        // $BadClus carries a stream that spans the entire volume and occupies no
+        // clusters at all. Falling back to its logical size when nothing was
+        // allocated reported a 465 GB volume as holding ~469 GB of metadata — more
+        // than the disk can physically contain.
+        const long volumeBytes = 499_558_383_616;
+        var records = NewVolume();
+        SetFile(records, 0, "$MFT", parent: 5, size: 1024, allocated: 2_000_000_000);
+        SetFile(records, 8, "$BadClus", parent: 5, size: volumeBytes, allocated: 0);
+        SetFile(records, 20, "photo.raw", parent: 5, size: 30_000_000, allocated: 30_003_200);
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(2_000_000_000L, batch.Coverage.FilesystemMetadataBytes);
+        Assert.Equal(1L, batch.FilesScanned);
+        Assert.Equal(30_003_200L, batch.AllocatedBytesTotal);
+    }
+
+    [Fact]
+    public void Aggregate_FilesystemMetadataIsNotReportedAsAnExcludedFolder()
+    {
+        var records = NewVolume();
+        SetFile(records, 0, "$MFT", parent: 5, size: 1024, allocated: 1_500_000_000);
+        SetFile(records, 20, "a.bin", parent: 5, size: 1000, allocated: 4096);
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(1_500_000_000L, batch.Coverage.FilesystemMetadataBytes);
+        Assert.Equal(0L, batch.Coverage.ExcludedBytes);
+        Assert.Empty(batch.Coverage.ExcludedRoots);
+        // The caller excluded nothing and nothing was unreadable: NTFS's own
+        // bookkeeping is disclosed, but it does not make the scan partial.
+        Assert.True(batch.Coverage.IsComplete);
+    }
+
+    [Fact]
+    public void Aggregate_ChangeJournalCountsAsMetadataRatherThanVanishing()
+    {
+        // $Extend\$UsnJrnl is routinely a gigabyte on disk. Its parent is a
+        // metafile, so it used to fall through the "not under the scan root" branch
+        // and disappear from every total, widening the unexplained gap.
+        var records = NewVolume();
+        SetDirectory(records, 11, "$Extend", parent: 5);
+        SetFile(records, 25, "$UsnJrnl", parent: 11, size: 20_000_000_000, allocated: 1_073_741_824);
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(1_073_741_824L, batch.Coverage.FilesystemMetadataBytes);
+        Assert.Equal(0L, batch.FilesScanned);
+        Assert.Equal(0L, batch.BytesTotal);
+    }
+
+    [Fact]
+    public void Aggregate_MetadataIsNotChargedToAScanOfASubfolder()
+    {
+        // The MFT is not "missing" from a scan of C:\Users — it was never part of it.
+        var records = NewVolume();
+        SetFile(records, 0, "$MFT", parent: 5, size: 1024, allocated: 1_500_000_000);
+        SetDirectory(records, 20, "Users", parent: 5);
+        SetFile(records, 21, "a.bin", parent: 20, size: 1000, allocated: 4096);
+
+        var batch = AggregateVolume(records, @"C:\Users");
+
+        Assert.Equal(0L, batch.Coverage.FilesystemMetadataBytes);
+        Assert.Equal(4096L, batch.AllocatedBytesTotal);
+    }
+
+    [Fact]
+    public void Aggregate_CallerExclusionsAreStillReportedAsExclusions()
+    {
+        var records = NewVolume();
+        SetFile(records, 0, "$MFT", parent: 5, size: 1024, allocated: 1_500_000_000);
+        SetDirectory(records, 20, "node_modules", parent: 5);
+        SetFile(records, 21, "big.pack", parent: 20, size: 900_000, allocated: 901_120);
+
+        var batch = MftScanEngine.Aggregate(
+            records, @"C:\", new ScanRequest(@"C:\", new[] { "node_modules" }), default);
+
+        Assert.Equal(900_000L, batch.Coverage.ExcludedBytes);
+        Assert.Equal("node_modules", Assert.Single(batch.Coverage.ExcludedRoots));
+        Assert.False(batch.Coverage.IsComplete);
+        Assert.Equal(1_500_000_000L, batch.Coverage.FilesystemMetadataBytes);
+    }
+
+    private static ScanBatch AggregateVolume(MftScanEngine.MftRecords records, string rootPath) =>
+        MftScanEngine.Aggregate(records, rootPath, new ScanRequest(rootPath, Array.Empty<string>()), default);
+
+    /// <summary>An otherwise empty volume holding just its root directory (record 5).</summary>
+    private static MftScanEngine.MftRecords NewVolume(int count = 64)
+    {
+        var records = new MftScanEngine.MftRecords(count);
+        SetDirectory(records, 5, ".", parent: 5);
+        return records;
+    }
+
+    private static void SetDirectory(MftScanEngine.MftRecords records, int index, string name, int parent)
+    {
+        records.Flags[index] = MftScanEngine.MftRecords.InUse | MftScanEngine.MftRecords.Directory;
+        records.Name[index] = name;
+        records.Parent[index] = parent;
+    }
+
+    private static void SetFile(
+        MftScanEngine.MftRecords records, int index, string name, int parent, long size, long allocated)
+    {
+        records.Flags[index] = MftScanEngine.MftRecords.InUse;
+        records.Name[index] = name;
+        records.Parent[index] = parent;
+        records.Size[index] = size;
+        records.Alloc[index] = allocated;
     }
 
     // ------------------------------------------------------------------
@@ -193,11 +581,24 @@ public class MftScanEngineTests
         }
     }
 
-    private static byte[] BuildSyntheticFileRecord(string fileName, ulong parentFrn, long dataSize, bool isDirectory)
+    private static byte[] BuildSyntheticFileRecord(
+        string fileName,
+        ulong parentFrn,
+        long dataSize,
+        bool isDirectory,
+        long allocatedSize = 0,
+        string? alternateStreamName = null,
+        long alternateStreamAllocated = 0,
+        ushort dataAttributeFlags = 0,
+        long totalAllocatedSize = 0,
+        (ulong Parent, string Name)? secondLink = null,
+        ulong baseFileRecord = 0)
     {
         var record = NewRecordHeader();
         if (isDirectory)
             WriteU16(record, 0x16, 0x3); // in use + directory
+        if (baseFileRecord != 0)
+            WriteU64(record, 0x20, baseFileRecord); // this is an extension of another record
 
         var offset = 0x40;
 
@@ -218,17 +619,63 @@ public class MftScanEngineTests
         nameBytes.CopyTo(record, v + 0x42);
         offset += attrLength;
 
+        if (secondLink is { } link)
+        {
+            // A second $FILE_NAME in a different directory: this is what a hard link
+            // looks like on disk.
+            var linkNameBytes = Encoding.Unicode.GetBytes(link.Name);
+            var linkValueLength = 0x42 + linkNameBytes.Length;
+            var linkAttrLength = Align8(0x18 + linkValueLength);
+            WriteU32(record, offset, 0x30);
+            WriteU32(record, offset + 0x04, (uint)linkAttrLength);
+            record[offset + 0x08] = 0;
+            record[offset + 0x09] = 0;
+            WriteU32(record, offset + 0x10, (uint)linkValueLength);
+            WriteU16(record, offset + 0x14, 0x18);
+            var lv = offset + 0x18;
+            WriteU64(record, lv, link.Parent | (0x1UL << 48));
+            record[lv + 0x40] = (byte)link.Name.Length;
+            record[lv + 0x41] = 1;                 // Win32 namespace, so a real link
+            linkNameBytes.CopyTo(record, lv + 0x42);
+            offset += linkAttrLength;
+        }
+
         if (!isDirectory && dataSize >= 0)
         {
-            // Unnamed $DATA (0x80), non-resident with LowestVcn = 0
+            // Unnamed $DATA (0x80), non-resident with LowestVcn = 0. A sparse or
+            // compressed stream carries an extra TotalAllocatedSize field, which
+            // pushes the run array out to 0x48.
+            var extended = dataAttributeFlags != 0;
+            var attributeLength = extended ? 0x50 : 0x48;
+            var runArrayOffset = extended ? 0x48 : 0x40;
+
             WriteU32(record, offset, 0x80);
-            WriteU32(record, offset + 0x04, 0x48);
+            WriteU32(record, offset + 0x04, (uint)attributeLength);
             record[offset + 0x08] = 1;             // non-resident
             record[offset + 0x09] = 0;             // unnamed
+            WriteU16(record, offset + 0x0C, dataAttributeFlags);
             WriteU64(record, offset + 0x10, 0);    // LowestVcn
-            WriteU16(record, offset + 0x20, 0x40); // run array offset
+            WriteU16(record, offset + 0x20, (ushort)runArrayOffset);
+            WriteU64(record, offset + 0x28, (ulong)allocatedSize);
             WriteU64(record, offset + 0x30, (ulong)dataSize);
-            record[offset + 0x40] = 0;             // empty run list
+            if (extended)
+                WriteU64(record, offset + 0x40, (ulong)totalAllocatedSize);
+            record[offset + runArrayOffset] = 0;   // empty run list
+            offset += attributeLength;
+        }
+
+        if (alternateStreamName is not null)
+        {
+            // Named $DATA: an alternate data stream. It occupies real clusters even
+            // though Explorer's "Size" column never mentions it.
+            WriteU32(record, offset, 0x80);
+            WriteU32(record, offset + 0x04, 0x48);
+            record[offset + 0x08] = 1;                              // non-resident
+            record[offset + 0x09] = (byte)alternateStreamName.Length; // named
+            WriteU64(record, offset + 0x10, 0);                     // LowestVcn
+            WriteU16(record, offset + 0x20, 0x40);
+            WriteU64(record, offset + 0x28, (ulong)alternateStreamAllocated);
+            WriteU64(record, offset + 0x30, (ulong)alternateStreamAllocated);
             offset += 0x48;
         }
 

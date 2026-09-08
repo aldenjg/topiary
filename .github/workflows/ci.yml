@@ -6,8 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  CI: "true"
+
 jobs:
-  desktop:
+  engine:
     name: Build & test (.NET)
     runs-on: windows-latest
     steps:
@@ -24,11 +27,14 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release --no-restore
 
+      # GitHub's windows runners are elevated, so the MFT tests that self-skip on a
+      # developer machine actually execute here. Skipped tests are reported as
+      # skipped rather than silently passing.
       - name: Test
-        run: dotnet test --configuration Release --no-build --verbosity normal
+        run: dotnet test --configuration Release --no-build --logger "console;verbosity=normal"
 
   ui:
-    name: Build UI (React)
+    name: Build & test UI (React)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,15 +42,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node 20
+      # Vite 7 requires Node 20.19+ or 22.12+.
+      - name: Setup Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: Topiary.UI/package-lock.json
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
 
       - name: Type-check and build
         run: npm run build

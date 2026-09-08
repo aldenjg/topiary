@@ -1,0 +1,28 @@
+<Project>
+
+  <!--
+    One version for the whole product. The installer, the About box, the support
+    bundle and the release tag all read from here, so they cannot disagree.
+    Release builds override it: -p:Version=1.2.3
+  -->
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+    <Product>Topiary</Product>
+    <Company>Alden Jimenez Gonzalez</Company>
+    <Authors>Alden Jimenez Gonzalez</Authors>
+    <Copyright>Copyright (c) Alden Jimenez Gonzalez</Copyright>
+    <RepositoryUrl>https://github.com/aldenjg/topiary</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <!--
+    Deterministic output: the same source produces byte-identical binaries, which
+    is what makes a released installer auditable against the tag it came from.
+  -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <TreatWarningsAsErrors Condition="'$(CI)' == 'true'">true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

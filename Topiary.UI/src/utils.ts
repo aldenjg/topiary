@@ -1,5 +1,5 @@
 // Utility functions for formatting, categorization, and the WebView2 bridge
-import type { ExtStat, FromWebMessage, ToWebMessage } from './types';
+import type { Coverage, ExtStat, FromWebMessage, SizeBasis, ToWebMessage } from './types';
 
 export function formatBytes(bytes: number, decimals?: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -79,17 +79,22 @@ export interface CategorySlice extends Category {
  * Folds extension stats into category slices, sorted by size. Bytes not covered
  * by the reported extensions (the engine sends the top 50) fall into "Other".
  */
-export function buildCategorySlices(byExtension: ExtStat[], bytesTotal: number): CategorySlice[] {
+export function buildCategorySlices(
+  byExtension: ExtStat[],
+  bytesTotal: number,
+  basis: SizeBasis = 'logical',
+): CategorySlice[] {
   const totals = new Map<string, { bytes: number; fileCount: number }>();
   let covered = 0;
 
   for (const ext of byExtension) {
     const id = categorize(ext.extension);
+    const size = sizeOf(ext, basis);
     const entry = totals.get(id) ?? { bytes: 0, fileCount: 0 };
-    entry.bytes += ext.bytes;
+    entry.bytes += size;
     entry.fileCount += ext.fileCount;
     totals.set(id, entry);
-    covered += ext.bytes;
+    covered += size;
   }
 
   const uncovered = Math.max(0, bytesTotal - covered);
@@ -151,4 +156,105 @@ export function addMessageListener(callback: (message: ToWebMessage) => void): v
   } else {
     console.log('WebView2 not available for message listening');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Size basis and coverage
+//
+// A disk analyzer that reports only file lengths is telling you about the files,
+// not about the disk. Both numbers are always available; these helpers pick one
+// and explain the difference where it matters.
+// ---------------------------------------------------------------------------
+
+/** Picks the logical length or the space actually occupied, per the chosen basis. */
+export function sizeOf(item: { bytes: number; allocatedBytes: number }, basis: SizeBasis): number {
+  return basis === 'allocated' ? item.allocatedBytes : item.bytes;
+}
+
+export const SIZE_BASIS_LABEL: Record<SizeBasis, string> = {
+  logical: 'Size',
+  allocated: 'Size on disk',
+};
+
+export const SIZE_BASIS_HINT: Record<SizeBasis, string> = {
+  logical: "The length of each file, as Explorer's Size column reports it.",
+  allocated:
+    'The space the volume actually gives each file. Lower for sparse, compressed and ' +
+    'cloud-only files, higher elsewhere because of cluster rounding. This is the number ' +
+    'that can be compared with free space.',
+};
+
+/**
+ * One short sentence describing what a scan's total does and does not contain,
+ * or null when there is nothing to disclose.
+ *
+ * Filesystem metadata is described even for a scan that is otherwise complete:
+ * it is not a gap in the scan, but it is space on the volume that belongs to no
+ * file, so it is part of the answer to "why is this less than Windows says?".
+ */
+export function describeCoverage(coverage: Coverage | null): string | null {
+  if (!coverage) return null;
+
+  const parts: string[] = [];
+  if (coverage.excludedBytes > 0) {
+    parts.push(
+      `${formatBytes(coverage.excludedBytes)} in ${formatNumber(coverage.excludedDirectories)} ` +
+        `${coverage.excludedDirectories === 1 ? 'folder' : 'folders'} you excluded is not counted`,
+    );
+  }
+  if (coverage.unreadableDirectories > 0) {
+    parts.push(
+      `${formatNumber(coverage.unreadableDirectories)} ${
+        coverage.unreadableDirectories === 1 ? 'folder' : 'folders'
+      } could not be read`,
+    );
+  }
+  if (coverage.skippedReparsePoints > 0) {
+    parts.push(
+      `${formatNumber(coverage.skippedReparsePoints)} ${
+        coverage.skippedReparsePoints === 1 ? 'junction' : 'junctions'
+      } were not followed`,
+    );
+  }
+  if (coverage.deduplicatedHardLinks > 0) {
+    parts.push(
+      `${formatNumber(coverage.deduplicatedHardLinks)} hard-linked files were counted once ` +
+        `(${formatBytes(coverage.deduplicatedBytes)} of shared data)`,
+    );
+  }
+  if (coverage.filesystemMetadataBytes > 0) {
+    parts.push(
+      // "of the volume", not a bare figure: this is a slice of the space already
+      // described above, and a reader must not add it to the unattributed total.
+      `${formatBytes(coverage.filesystemMetadataBytes)} of the volume is the filesystem's own bookkeeping ` +
+        `($MFT, the change journal, the transaction log), which belongs to no file`,
+    );
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Whether a scan's totals can honestly be compared against the drive's capacity. */
+export function isExactMeasurement(coverage: Coverage | null): boolean {
+  return Boolean(coverage?.isComplete && coverage.countsHardLinksOnce && coverage.allocatedSizeMeasured);
+}
+
+/** "C:\Users\Alden\file.txt" -> "C:\Users\Alden". */
+export function parentPath(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return index > 1 ? trimmed.slice(0, index) : trimmed;
+}
+
+/**
+ * True when `path` is the scan root or lies inside it. Used to stop drill-down
+ * navigation from wandering out of the scan, where every folder size is unknown.
+ */
+export function isWithin(path: string, root: string): boolean {
+  if (!root) return true;
+  const normalize = (value: string) => value.replace(/[\\/]+$/, '').toLowerCase();
+  const target = normalize(path);
+  const base = normalize(root);
+  if (base.length === 0) return true;
+  return target === base || target.startsWith(base + '\\') || target.startsWith(base + '/');
 }

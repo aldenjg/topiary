@@ -111,7 +111,7 @@ public sealed class MftScanEngine : IScanEngine
         ParseAllRecords(volume, vol, mftRuns, records, writer, ct);
         ct.ThrowIfCancellationRequested();
 
-        var final = Aggregate(records, rootPath, request.Excludes, ct);
+        var final = Aggregate(records, rootPath, request, ct);
         writer.TryWrite(final);
     }
 
@@ -242,9 +242,10 @@ public sealed class MftScanEngine : IScanEngine
                 {
                     // Raw parse-time progress; folder/extension detail arrives with the final batch.
                     writer.TryWrite(new ScanBatch(
-                        records.ParsedFiles, records.ParsedDirs, records.ParsedBytes,
+                        records.ParsedFiles, records.ParsedDirs, records.ParsedBytes, records.ParsedAllocatedBytes,
                         DateTimeOffset.UtcNow,
-                        Array.Empty<FolderStat>(), Array.Empty<ExtStat>()));
+                        Array.Empty<FolderStat>(), Array.Empty<ExtStat>(), Array.Empty<FileStat>(),
+                        ScanCoverage.Empty));
                     progressClock.Restart();
                 }
             }
@@ -351,6 +352,12 @@ public sealed class MftScanEngine : IScanEngine
         var bestNamespace = byte.MaxValue;
         var parentFrn = 0L;
         long dataSize = -1;
+        long allocatedSize = -1;
+
+        // Every non-DOS $FILE_NAME is a distinct directory entry for this same file
+        // — in other words, a hard link. Keeping only the "best" one loses the file
+        // entirely when the scan root contains one of the other links.
+        List<(int Parent, string Name)>? links = null;
 
         while (offset + 16 <= bytesInUse)
         {
@@ -363,6 +370,7 @@ public sealed class MftScanEngine : IScanEngine
 
             var nonResident = record[offset + 8];
             var nameLength = record[offset + 9];
+            var attributeFlags = BitConverter.ToUInt16(record.Slice(offset + 0x0C));
 
             if (type == 0x30 && nonResident == 0) // $FILE_NAME
             {
@@ -372,25 +380,49 @@ public sealed class MftScanEngine : IScanEngine
                 {
                     var fileNameLength = record[v + 0x40];
                     var ns = record[v + 0x41];
-                    // Prefer Win32/POSIX names; use the 8.3 DOS name only if nothing else exists.
-                    var rank = ns == 2 ? (byte)200 : ns;
-                    if (rank < bestNamespace && v + 0x42 + fileNameLength * 2 <= record.Length)
+                    if (v + 0x42 + fileNameLength * 2 <= record.Length)
                     {
-                        bestNamespace = rank;
-                        bestName = Encoding.Unicode.GetString(record.Slice(v + 0x42, fileNameLength * 2));
-                        parentFrn = (long)(BitConverter.ToUInt64(record.Slice(v)) & FrnMask);
+                        var name = Encoding.Unicode.GetString(record.Slice(v + 0x42, fileNameLength * 2));
+                        var parent = (long)(BitConverter.ToUInt64(record.Slice(v)) & FrnMask);
+
+                        // Prefer Win32/POSIX names; use the 8.3 DOS name only if nothing else exists.
+                        var rank = ns == 2 ? (byte)200 : ns;
+                        if (rank < bestNamespace)
+                        {
+                            bestNamespace = rank;
+                            bestName = name;
+                            parentFrn = parent;
+                        }
+
+                        // A DOS name is an alias for a Win32 name in the same
+                        // directory, not another link, so it is not a candidate.
+                        if (ns != 2)
+                        {
+                            links ??= new List<(int, string)>(2);
+                            if (!links.Any(l => l.Parent == (int)parent))
+                                links.Add(((int)parent, name));
+                        }
                     }
                 }
             }
-            else if (type == 0x80 && nameLength == 0) // unnamed $DATA (the file's main stream)
+            else if (type == 0x80) // $DATA
             {
+                // The unnamed stream is the file's content — its length is the
+                // "Size" Explorer shows. Named streams are alternate data streams:
+                // they occupy real clusters, so they count towards allocated size.
                 if (nonResident == 0)
                 {
-                    dataSize = BitConverter.ToUInt32(record.Slice(offset + 0x10));
+                    if (nameLength == 0)
+                        dataSize = BitConverter.ToUInt32(record.Slice(offset + 0x10));
+                    // Resident data lives inside this MFT record and occupies no
+                    // clusters of its own, so it adds nothing to allocated size.
+                    allocatedSize = Math.Max(allocatedSize, 0);
                 }
-                else if (BitConverter.ToUInt64(record.Slice(offset + 0x10)) == 0) // LowestVcn == 0 carries the total size
+                else if (BitConverter.ToUInt64(record.Slice(offset + 0x10)) == 0) // LowestVcn == 0 carries the totals
                 {
-                    dataSize = (long)BitConverter.ToUInt64(record.Slice(offset + 0x30));
+                    allocatedSize = Math.Max(allocatedSize, 0) + ReadAllocatedSize(record, offset, attrLen, attributeFlags);
+                    if (nameLength == 0)
+                        dataSize = (long)BitConverter.ToUInt64(record.Slice(offset + 0x30));
                 }
             }
 
@@ -399,10 +431,20 @@ public sealed class MftScanEngine : IScanEngine
 
         if (baseRecord != 0)
         {
-            // Extension record: attributes overflowed the base record. Only the size matters
-            // here (a large fragmented file's $DATA can live in an extension record).
-            if (dataSize >= 0 && baseRecord < records.Count)
-                records.Size[baseRecord] = dataSize;
+            // Extension record: attributes overflowed the base record. A file's
+            // streams can be split across several records, so the sizes found here
+            // ADD to the base record's rather than replacing them — overwriting
+            // dropped whichever streams were parsed first.
+            if (baseRecord < records.Count)
+            {
+                if (dataSize >= 0)
+                    records.Size[baseRecord] = dataSize;
+                if (allocatedSize > 0)
+                {
+                    records.Alloc[baseRecord] += allocatedSize;
+                    records.ParsedAllocatedBytes += allocatedSize;
+                }
+            }
             return;
         }
 
@@ -411,6 +453,13 @@ public sealed class MftScanEngine : IScanEngine
         records.Name[recordIndex] = bestName;
         if (dataSize >= 0)
             records.Size[recordIndex] = dataSize;
+        if (allocatedSize > 0)
+            records.Alloc[recordIndex] += allocatedSize;
+
+        // Only files with more than one link cost anything to remember, and they
+        // are a small fraction of a volume.
+        if (links is { Count: > 1 })
+            records.SetLinks(recordIndex, links);
 
         if (isDirectory)
         {
@@ -421,40 +470,75 @@ public sealed class MftScanEngine : IScanEngine
             records.ParsedFiles++;
             if (dataSize > 0)
                 records.ParsedBytes += dataSize;
+            if (allocatedSize > 0)
+                records.ParsedAllocatedBytes += allocatedSize;
         }
+    }
+
+    /// <summary>
+    /// The clusters a non-resident stream actually occupies.
+    ///
+    /// <para>For an ordinary stream that is the <c>AllocatedSize</c> field. For a
+    /// sparse or compressed stream that field describes the range the stream covers,
+    /// not what is on disk — the real figure is the <c>TotalAllocatedSize</c> that
+    /// NTFS appends to the header for exactly these cases. Reading the wrong one
+    /// reports a 64 KB sparse file as tens of megabytes.</para>
+    /// </summary>
+    internal static long ReadAllocatedSize(ReadOnlySpan<byte> record, int offset, int attrLen, ushort attributeFlags)
+    {
+        const ushort AttributeCompressed = 0x0001;
+        const ushort AttributeSparse = 0x8000;
+
+        var isExtended = (attributeFlags & (AttributeCompressed | AttributeSparse)) != 0;
+        if (isExtended && attrLen >= 0x48 && offset + 0x48 <= record.Length)
+            return (long)BitConverter.ToUInt64(record.Slice(offset + 0x40)); // TotalAllocatedSize
+
+        if (offset + 0x30 <= record.Length)
+            return (long)BitConverter.ToUInt64(record.Slice(offset + 0x28)); // AllocatedSize
+
+        return 0;
     }
 
     // ---------------------------------------------------------------------
     // Phase 3: in-memory aggregation
     // ---------------------------------------------------------------------
 
-    private static ScanBatch Aggregate(MftRecords records, string rootPath, IReadOnlyList<string> excludes, CancellationToken ct)
+    internal static ScanBatch Aggregate(MftRecords records, string rootPath, ScanRequest request, CancellationToken ct)
     {
         var count = records.Count;
         var driveRoot = rootPath.Substring(0, 3); // "C:\"
         var rootFrn = ResolveRootFrn(records, rootPath, driveRoot);
+        var scanningWholeVolume = rootFrn == RootRecordNumber;
 
-        var excludeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "WinSxS", "Package Cache", ".git", "node_modules", "$Recycle.Bin", "System Volume Information",
-        };
-        foreach (var exclude in excludes)
+        // No exclusions are applied by default: one MFT record is one file, so
+        // hard-linked content (WinSxS above all) is already counted exactly once
+        // and there is nothing to hide. Only what the caller asks for is excluded,
+        // and even that is measured and reported.
+        var excludeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var exclude in request.Excludes)
         {
             if (!string.IsNullOrWhiteSpace(exclude))
                 excludeNames.Add(exclude.Trim());
         }
 
-        const byte Unknown = 0, Included = 1, Excluded = 2;
+        // Outside  = not under the scan root at all (not "missing" — simply not asked for).
+        // Ruled    = under the root but removed by a caller-supplied exclusion, so it
+        //            still has to be measured and disclosed.
+        // Metafile = the filesystem's own bookkeeping. Not a file the user owns, but
+        //            real occupied space, so it is measured and reported separately.
+        const byte Unknown = 0, Included = 1, Outside = 2, Ruled = 3, Metafile = 4;
         var status = new byte[count];
         for (var i = 0; i < Math.Min(FirstUserRecordNumber, count); i++)
-            status[i] = Excluded; // NTFS metafiles ($MFT, $LogFile, $Extend, ...)
+            status[i] = Metafile; // NTFS metafiles ($MFT, $LogFile, $Extend, ...)
+        if (RootRecordNumber < count)
+            status[RootRecordNumber] = Outside; // the volume root is a real directory, not metadata
         status[rootFrn] = Included;
 
         var chain = new List<int>(64);
         byte Resolve(int index)
         {
             chain.Clear();
-            byte result = Excluded;
+            byte result = Outside;
             var current = index;
             for (var guard = 0; guard < 4096; guard++)
             {
@@ -468,8 +552,13 @@ public sealed class MftScanEngine : IScanEngine
                 if ((records.Flags[current] & MftRecords.InUse) == 0)
                     break;
                 var name = records.Name[current];
-                if (name is null || excludeNames.Contains(name))
+                if (name is null)
                     break;
+                if (excludeNames.Contains(name))
+                {
+                    result = Ruled;
+                    break;
+                }
                 chain.Add(current);
                 var parent = records.Parent[current];
                 if (parent == current)
@@ -482,9 +571,22 @@ public sealed class MftScanEngine : IScanEngine
         }
 
         var dirBytes = new long[count];
+        var dirAllocated = new long[count];
         var dirFiles = new long[count];
-        var extensionStats = new Dictionary<string, (long Bytes, long Files)>();
-        long totalFiles = 0, totalDirs = 0, totalBytes = 0;
+        var extensionStats = new Dictionary<string, (long Bytes, long Allocated, long Files)>();
+        long totalFiles = 0, totalDirs = 0, totalBytes = 0, totalAllocated = 0;
+        long excludedBytes = 0, excludedFiles = 0, excludedDirs = 0;
+        long metadataBytes = 0;
+
+        // Bounded "largest files" collectors: min-priority queues keep the top N
+        // without sorting millions of records. Two of them, because a list chosen
+        // on logical size alone cannot later be re-ranked by size on disk.
+        var largestCapacity = Math.Max(0, request.LargestFileCount);
+        var largestByLogical = new PriorityQueue<int, long>(Math.Min(largestCapacity, 1024));
+        var largestByAllocated = new PriorityQueue<int, long>(Math.Min(largestCapacity, 1024));
+
+        // Only hard-linked files appear here, so this stays small.
+        var chosenLinks = new Dictionary<int, (int Parent, string Name)>();
 
         for (var i = 0; i < count; i++)
         {
@@ -497,36 +599,111 @@ public sealed class MftScanEngine : IScanEngine
 
             if ((flags & MftRecords.Directory) != 0)
             {
-                if (i != rootFrn && Resolve(i) == Included)
+                if (i == rootFrn)
+                    continue;
+                var dirStatus = Resolve(i);
+                if (dirStatus == Included)
                     totalDirs++;
+                else if (dirStatus == Ruled)
+                    excludedDirs++;
                 continue;
             }
 
             var name = records.Name[i];
             if (name is null)
                 continue;
-            var parent = records.Parent[i];
-            if (parent == RootRecordNumber && name.Length > 0 && name[0] == '$')
-                continue; // NTFS metafiles that live in the root ($Bitmap, $Secure, ...)
-            if (Resolve(parent) != Included)
-                continue;
 
             var size = records.Size[i];
+            var allocated = records.Alloc[i];
+
+            if (i < FirstUserRecordNumber || (records.Parent[i] == RootRecordNumber && name.Length > 0 && name[0] == '$'))
+            {
+                // NTFS's own metadata ($MFT, $LogFile, $Bitmap, $Secure, ...). It is
+                // real occupied space on the volume, so it is reported — but only
+                // when the whole volume is what was asked for. It is not "missing"
+                // from a scan of C:\Users, it was never part of it.
+                //
+                // Only the allocated figure may be used here. Falling back to the
+                // logical size when nothing is allocated counted $BadClus — a sparse
+                // stream that spans the entire volume and occupies no clusters at all
+                // — as if the whole disk were metadata, which reported a 465 GB
+                // volume as having ~469 GB of "excluded" bytes. A metafile with no
+                // allocation is either sparse (no clusters) or resident inside $MFT,
+                // whose own allocation is already counted here.
+                if (scanningWholeVolume && allocated > 0)
+                    metadataBytes += allocated;
+                continue;
+            }
+
+            // A hard-linked file is reachable through several directories. Attribute
+            // it to a link that lies inside the scan, otherwise scanning a folder
+            // that holds one of the other links would drop the file entirely and
+            // still call the result complete.
+            var parent = records.Parent[i];
+            if (records.HasMultipleLinks(i))
+            {
+                var chosen = ChooseLink(records, i, Resolve, Included);
+                if (chosen is null)
+                {
+                    // No link inside the scan; is any of them merely excluded by rule?
+                    if (records.GetLinks(i).Any(link => Resolve(link.Parent) == Ruled))
+                    {
+                        excludedFiles++;
+                        excludedBytes += size;
+                    }
+                    continue;
+                }
+                parent = chosen.Value.Parent;
+                name = chosen.Value.Name;
+                // Remember it: the reported path has to name the link the file was
+                // counted under, not whichever link the parser happened to prefer.
+                chosenLinks[i] = chosen.Value;
+            }
+
+            var parentStatus = Resolve(parent);
+            if (parentStatus == Ruled)
+            {
+                excludedFiles++;
+                excludedBytes += size;
+                continue;
+            }
+            if (parentStatus == Metafile)
+            {
+                // Files inside a metadata directory — above all $Extend\$UsnJrnl,
+                // whose change journal is routinely a gigabyte or more. They used to
+                // fall through the "not under the scan root" branch and disappear
+                // from every total, which widened the unexplained gap between the
+                // scan and the volume's used space.
+                if (scanningWholeVolume && allocated > 0)
+                    metadataBytes += allocated;
+                continue;
+            }
+            if (parentStatus != Included)
+                continue;
+
             totalFiles++;
             totalBytes += size;
+            totalAllocated += allocated;
+
+            if (largestCapacity > 0)
+            {
+                OfferLargest(largestByLogical, i, size, largestCapacity);
+                OfferLargest(largestByAllocated, i, allocated, largestCapacity);
+            }
 
             var extension = Path.GetExtension(name).ToLowerInvariant();
             if (extension.Length == 0)
                 extension = "<no extension>";
             extensionStats[extension] = extensionStats.TryGetValue(extension, out var e)
-                ? (e.Bytes + size, e.Files + 1)
-                : (size, 1);
+                ? (e.Bytes + size, e.Allocated + allocated, e.Files + 1)
+                : (size, allocated, 1);
 
             // Recursive folder totals: credit every ancestor up to the scan root.
             var current = parent;
             for (var guard = 0; guard < 4096 && (uint)current < (uint)count; guard++)
             {
                 dirBytes[current] += size;
+                dirAllocated[current] += allocated;
                 dirFiles[current]++;
                 if (current == rootFrn)
                     break;
@@ -552,20 +729,110 @@ public sealed class MftScanEngine : IScanEngine
             return path;
         }
 
-        var topFolders = Enumerable.Range(0, count)
-            .Where(i => i != rootFrn && dirBytes[i] > 0 && status[i] == Included)
-            .OrderByDescending(i => dirBytes[i])
-            .Take(100)
-            .Select(i => new FolderStat(BuildPath(i), dirBytes[i], dirFiles[i]))
-            .ToList();
+        // BuildPath keeps drive roots trimmed ("C:") so that appending a separator
+        // for children does not produce "C:\\Windows". The paths handed out must use
+        // the canonical form instead, or an index lookup for "C:\" misses.
+        string OutputPath(int index) => index == RootRecordNumber ? driveRoot : BuildPath(index);
 
-        var topExtensions = extensionStats
-            .OrderByDescending(kvp => kvp.Value.Bytes)
-            .Take(50)
-            .Select(kvp => new ExtStat(kvp.Key, kvp.Value.Bytes, kvp.Value.Files))
-            .ToList();
+        // The full folder index backs drill-down: every folder inside the scan,
+        // with the recursive totals already computed above.
+        var allFolders = new List<FolderStat>(Math.Min(count, 1 << 16));
+        for (var i = 0; i < count; i++)
+        {
+            if (status[i] != Included)
+                continue;
+            if ((records.Flags[i] & MftRecords.Directory) == 0)
+                continue;
+            allFolders.Add(new FolderStat(OutputPath(i), dirBytes[i], dirAllocated[i], dirFiles[i]));
+        }
 
-        return new ScanBatch(totalFiles, totalDirs, totalBytes, DateTimeOffset.UtcNow, topFolders, topExtensions);
+        // A hard-linked file was counted under whichever link falls inside the scan,
+        // so that is the path to report. Reconstructing it from the parser's
+        // preferred name would show — and open — a path outside the scanned folder.
+        string FilePath(int index) =>
+            chosenLinks.TryGetValue(index, out var link)
+                ? OutputPath(link.Parent) + "\\" + link.Name
+                : OutputPath(index);
+
+        var topFolders = Largest.ByBothBases(
+            allFolders.Where(f => !string.Equals(f.Path, rootPath, StringComparison.OrdinalIgnoreCase)).ToList(),
+            f => f.Bytes,
+            f => f.AllocatedBytes,
+            f => f.Path,
+            100);
+
+        var topExtensions = Largest.ByBothBases(
+            extensionStats
+                .Select(kvp => new ExtStat(kvp.Key, kvp.Value.Bytes, kvp.Value.Allocated, kvp.Value.Files))
+                .ToList(),
+            e => e.Bytes,
+            e => e.AllocatedBytes,
+            e => e.Extension,
+            50);
+
+        var largestFiles = Largest.ByBothBases(
+            largestByLogical.UnorderedItems
+                .Select(item => item.Element)
+                .Concat(largestByAllocated.UnorderedItems.Select(item => item.Element))
+                .Distinct()
+                .Select(index => new FileStat(FilePath(index), records.Size[index], records.Alloc[index]))
+                .ToList(),
+            f => f.Bytes,
+            f => f.AllocatedBytes,
+            f => f.Path,
+            largestCapacity);
+
+        // Only caller-supplied exclusions belong here. NTFS's own structures are not
+        // an "excluded folder" — they are reported through FilesystemMetadataBytes.
+        var excludedRoots = excludeNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(25).ToList();
+
+        var coverage = new ScanCoverage(
+            ExcludedBytes: excludedBytes,
+            ExcludedFiles: excludedFiles,
+            ExcludedDirectories: excludedDirs,
+            UnreadableDirectories: 0,   // the MFT is read whole; nothing is skipped for permissions
+            SkippedReparsePoints: 0,    // junctions have their own records and are never followed
+            DeduplicatedHardLinks: 0,
+            DeduplicatedBytes: 0,
+            ExcludedRoots: excludedRoots,
+            UnreadableSamples: Array.Empty<string>(),
+            CountsHardLinksOnce: true,  // one MFT record is one file, however many links point at it
+            AllocatedSizeMeasured: true,
+            FilesystemMetadataBytes: metadataBytes);
+
+        var index = new ScanIndex(rootPath, allFolders, largestFiles);
+
+        return new ScanBatch(
+            totalFiles, totalDirs, totalBytes, totalAllocated,
+            DateTimeOffset.UtcNow,
+            topFolders, topExtensions, largestFiles,
+            coverage, index);
+    }
+
+    private static void OfferLargest(PriorityQueue<int, long> heap, int index, long size, int capacity)
+    {
+        if (heap.Count < capacity)
+            heap.Enqueue(index, size);
+        else if (heap.TryPeek(out _, out var smallest) && size > smallest)
+            heap.DequeueEnqueue(index, size);
+    }
+
+    /// <summary>
+    /// Picks the directory entry to attribute a hard-linked file to: the first link
+    /// whose parent is inside the scan. Returns null when none of them is.
+    /// </summary>
+    private static (int Parent, string Name)? ChooseLink(
+        MftRecords records,
+        int recordIndex,
+        Func<int, byte> resolve,
+        byte included)
+    {
+        foreach (var link in records.GetLinks(recordIndex))
+        {
+            if (resolve(link.Parent) == included)
+                return link;
+        }
+        return null;
     }
 
     private static int ResolveRootFrn(MftRecords records, string rootPath, string driveRoot)
@@ -614,24 +881,55 @@ public sealed class MftScanEngine : IScanEngine
         public const byte Directory = 0x2;
 
         public readonly int Count;
+        /// <summary>Logical length of the unnamed $DATA stream — Explorer's "Size".</summary>
         public readonly long[] Size;
+        /// <summary>Clusters allocated to all $DATA streams — Explorer's "Size on disk".</summary>
+        public readonly long[] Alloc;
         public readonly int[] Parent;
         public readonly string?[] Name;
         public readonly byte[] Flags;
+
+        /// <summary>
+        /// Every directory entry pointing at a multiply-linked file, keyed by record.
+        /// Only hard-linked files appear here, so on a typical volume this holds a
+        /// few tens of thousands of entries out of millions of records.
+        /// </summary>
+        private Dictionary<int, List<(int Parent, string Name)>>? _links;
 
         // Raw counters for parse-time progress reporting
         public long ParsedFiles;
         public long ParsedDirs;
         public long ParsedBytes;
+        public long ParsedAllocatedBytes;
 
         public MftRecords(int count)
         {
             Count = count;
             Size = new long[count];
+            Alloc = new long[count];
             Parent = new int[count];
             Name = new string?[count];
             Flags = new byte[count];
         }
+
+        public void SetLinks(int recordIndex, List<(int Parent, string Name)> links)
+        {
+            _links ??= new Dictionary<int, List<(int, string)>>();
+            _links[recordIndex] = links;
+        }
+
+        /// <summary>
+        /// All directory entries for a record, primary first. A file with a single
+        /// link returns just that one, allocating nothing.
+        /// </summary>
+        public IReadOnlyList<(int Parent, string Name)> GetLinks(int recordIndex)
+        {
+            if (_links is not null && _links.TryGetValue(recordIndex, out var links))
+                return links;
+            return new[] { (Parent[recordIndex], Name[recordIndex] ?? string.Empty) };
+        }
+
+        public bool HasMultipleLinks(int recordIndex) => _links?.ContainsKey(recordIndex) == true;
     }
 
     private readonly record struct VolumeData(int BytesPerCluster, int RecordSize, long MftValidDataLength, long MftStartLcn);
