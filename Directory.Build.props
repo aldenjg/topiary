@@ -6,7 +6,7 @@
     Release builds override it: -p:Version=1.2.3
   -->
   <PropertyGroup>
-    <Version Condition="'$(Version)' == ''">0.9.0</Version>
+    <Version Condition="'$(Version)' == ''">0.9.1</Version>
     <Product>Topiary</Product>
     <Company>Alden Jimenez Gonzalez</Company>
     <Authors>Alden Jimenez Gonzalez</Authors>
