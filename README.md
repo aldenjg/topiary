@@ -34,6 +34,11 @@ SmartScreen shows "Windows protected your PC" on first run — choose **More
 info**, then **Run anyway**. Every release carries a `.sha256` next to the
 installer so you can check what you received against what was built.
 
+Topiary installs for the current user, under `%LOCALAPPDATA%\Programs\Topiary`,
+and never asks for administrator rights to install. It asks once per *fast scan*,
+for a separate helper process that reads the NTFS index directly — the window
+you interact with is never elevated.
+
 ## What it does
 
 - **Two size bases, both measured.** Every folder, file and file type reports both
