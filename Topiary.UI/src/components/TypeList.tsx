@@ -1,5 +1,5 @@
 import { useStore } from '../store';
-import { CATEGORIES, categorize, formatBytes, formatNumber, sizeOf } from '../utils';
+import { CATEGORIES, categorize, formatBytes, formatCount, sizeOf } from '../utils';
 
 /**
  * Storage by file type — each extension carries its category's color so the
@@ -52,7 +52,7 @@ export function TypeList() {
 
               <div className="shrink-0 text-right">
                 <div className="text-sm font-semibold tabular-nums">{formatBytes(size)}</div>
-                <div className="text-xs text-ink-muted tabular-nums">{formatNumber(ext.fileCount)} files</div>
+                <div className="text-xs text-ink-muted tabular-nums">{formatCount(ext.fileCount, 'file')}</div>
               </div>
             </div>
           );

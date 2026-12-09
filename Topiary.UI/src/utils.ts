@@ -19,6 +19,17 @@ export function formatNumber(num: number): string {
   return new Intl.NumberFormat().format(num);
 }
 
+/**
+ * "1 file", "2 files" — never "1 files". Counts here are routinely one: a folder
+ * with a single child, an extension with a single file, the first instant of a
+ * scan. A tool whose whole claim is careful accounting cannot afford to look
+ * careless in the one place a reader checks it against something they can see.
+ */
+export function formatCount(count: number, singular: string, pluralForm?: string): string {
+  const word = count === 1 ? singular : (pluralForm ?? `${singular}s`);
+  return `${formatNumber(count)} ${word}`;
+}
+
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
@@ -198,28 +209,27 @@ export function describeCoverage(coverage: Coverage | null): string | null {
   const parts: string[] = [];
   if (coverage.excludedBytes > 0) {
     parts.push(
-      `${formatBytes(coverage.excludedBytes)} in ${formatNumber(coverage.excludedDirectories)} ` +
-        `${coverage.excludedDirectories === 1 ? 'folder' : 'folders'} you excluded is not counted`,
+      `${formatBytes(coverage.excludedBytes)} in ` +
+        `${formatCount(coverage.excludedDirectories, 'folder')} you excluded is not counted`,
     );
   }
   if (coverage.unreadableDirectories > 0) {
     parts.push(
-      `${formatNumber(coverage.unreadableDirectories)} ${
-        coverage.unreadableDirectories === 1 ? 'folder' : 'folders'
-      } could not be read`,
+      `${formatCount(coverage.unreadableDirectories, 'folder')} could not be read`,
     );
   }
   if (coverage.skippedReparsePoints > 0) {
     parts.push(
-      `${formatNumber(coverage.skippedReparsePoints)} ${
-        coverage.skippedReparsePoints === 1 ? 'junction' : 'junctions'
-      } were not followed`,
+      `${formatCount(coverage.skippedReparsePoints, 'junction')} ${
+        coverage.skippedReparsePoints === 1 ? 'was' : 'were'
+      } not followed`,
     );
   }
   if (coverage.deduplicatedHardLinks > 0) {
     parts.push(
-      `${formatNumber(coverage.deduplicatedHardLinks)} hard-linked files were counted once ` +
-        `(${formatBytes(coverage.deduplicatedBytes)} of shared data)`,
+      `${formatCount(coverage.deduplicatedHardLinks, 'hard-linked file')} ${
+        coverage.deduplicatedHardLinks === 1 ? 'was' : 'were'
+      } counted once (${formatBytes(coverage.deduplicatedBytes)} of shared data)`,
     );
   }
   if (coverage.filesystemMetadataBytes > 0) {

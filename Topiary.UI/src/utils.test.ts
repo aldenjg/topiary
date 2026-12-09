@@ -3,6 +3,7 @@ import {
   buildCategorySlices,
   describeCoverage,
   formatBytes,
+  formatCount,
   isExactMeasurement,
   isWithin,
   parentPath,
@@ -158,6 +159,37 @@ describe('formatting', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(1024)).toBe('1.0 KB');
     expect(formatBytes(1024 ** 3)).toBe('1.0 GB');
+  });
+
+  it('agrees the noun with the count', () => {
+    expect(formatCount(1, 'file')).toBe('1 file');
+    expect(formatCount(0, 'file')).toBe('0 files');
+    expect(formatCount(2, 'file')).toBe('2 files');
+    expect(formatCount(1, 'smaller entry', 'smaller entries')).toBe('1 smaller entry');
+    expect(formatCount(3, 'smaller entry', 'smaller entries')).toBe('3 smaller entries');
+  });
+
+  it('groups digits the way the rest of the UI does', () => {
+    expect(formatCount(1822894, 'file')).toBe('1,822,894 files');
+  });
+});
+
+describe('coverage reads as English for a single item', () => {
+  it('uses singular nouns and verbs when exactly one thing happened', () => {
+    const one: Coverage = {
+      ...complete,
+      isComplete: false,
+      unreadableDirectories: 1,
+      skippedReparsePoints: 1,
+      deduplicatedHardLinks: 1,
+      deduplicatedBytes: 4096,
+    };
+    const sentence = describeCoverage(one) ?? '';
+    expect(sentence).toContain('1 folder could not be read');
+    expect(sentence).toContain('1 junction was not followed');
+    expect(sentence).toContain('1 hard-linked file was counted once');
+    expect(sentence).not.toContain('1 folders');
+    expect(sentence).not.toContain('1 junctions');
   });
 });
 

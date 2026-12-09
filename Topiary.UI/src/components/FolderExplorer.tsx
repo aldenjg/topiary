@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../store';
-import { baseName, formatBytes, formatNumber, isWithin, sizeOf } from '../utils';
+import { baseName, formatBytes, formatCount, formatNumber, isWithin, sizeOf } from '../utils';
 import type { SizeBasis } from '../types';
 
 type Row =
@@ -130,11 +130,11 @@ export function FolderExplorer() {
           />
           <footer className="flex items-center justify-between gap-3 border-t border-hairline px-5 py-2.5 text-xs text-ink-muted">
             <span>
-              {formatNumber(explorer.folders.length)} folders · {formatNumber(explorer.files.length)} files here
+              {formatCount(explorer.folders.length, 'folder')} · {formatCount(explorer.files.length, 'file')} here
               {unmeasuredCount > 0 && ` · ${formatNumber(unmeasuredCount)} not scanned`}
             </span>
             {explorer.truncatedEntries > 0 && (
-              <span>{formatNumber(explorer.truncatedEntries)} smaller entries not shown</span>
+              <span>{formatCount(explorer.truncatedEntries, 'smaller entry', 'smaller entries')} not shown</span>
             )}
           </footer>
         </>
@@ -198,7 +198,7 @@ function EntryRow({
             <div className="text-sm font-medium tabular-nums">{formatBytes(row.bytes)}</div>
             <div className="text-xs text-ink-muted tabular-nums">
               {isFolder
-                ? `${formatNumber(row.fileCount)} files`
+                ? formatCount(row.fileCount, 'file')
                 : sizeBasis === 'allocated'
                   ? 'on disk'
                   : 'file size'}

@@ -1,6 +1,6 @@
 import { ChevronRight, FolderOpen } from 'lucide-react';
 import { useStore } from '../store';
-import { baseName, formatBytes, formatNumber, sizeOf } from '../utils';
+import { baseName, formatBytes, formatCount, sizeOf } from '../utils';
 
 /**
  * Largest folders (recursive sizes). Clicking a row drills into it rather than
@@ -63,7 +63,7 @@ export function FolderList() {
 
               <div className="shrink-0 text-right">
                 <div className="text-sm font-semibold tabular-nums">{formatBytes(size)}</div>
-                <div className="text-xs text-ink-muted tabular-nums">{formatNumber(folder.fileCount)} files</div>
+                <div className="text-xs text-ink-muted tabular-nums">{formatCount(folder.fileCount, 'file')}</div>
               </div>
 
               <button

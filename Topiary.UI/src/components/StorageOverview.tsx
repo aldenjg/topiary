@@ -5,6 +5,7 @@ import {
   buildCategorySlices,
   describeCoverage,
   formatBytes,
+  formatCount,
   formatDuration,
   formatNumber,
   isDriveRoot,
@@ -121,7 +122,7 @@ export function StorageOverview() {
                   key={slice.id}
                   className="h-full transition-[width] duration-500 ease-out"
                   style={{ width: `${fraction * 100}%`, backgroundColor: slice.color }}
-                  title={`${slice.label} — ${formatBytes(slice.bytes)} (${formatNumber(slice.fileCount)} files)`}
+                  title={`${slice.label} — ${formatBytes(slice.bytes)} (${formatCount(slice.fileCount, 'file')})`}
                 />
               );
             })}
@@ -191,7 +192,7 @@ export function StorageOverview() {
           <>
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
             <span>
-              Scanning — {formatNumber(progress.filesScanned)} files
+              Scanning — {formatCount(progress.filesScanned, 'file')}
               {progress.filesPerSec > 0 &&
                 ` · ${formatBytes(scanned)} · ${formatNumber(Math.round(progress.filesPerSec))} files/sec`}
             </span>
@@ -200,7 +201,7 @@ export function StorageOverview() {
           <>
             <CheckCircle2 className="h-3.5 w-3.5 text-good" />
             <span>
-              Scanned {formatNumber(progress.filesScanned)} files in {formatDuration(elapsedMs)}
+              Scanned {formatCount(progress.filesScanned, 'file')} in {formatDuration(elapsedMs)}
             </span>
           </>
         ) : null}
