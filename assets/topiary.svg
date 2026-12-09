@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Topiary">
+  <title>Topiary</title>
+  <rect x="120" y="28" width="16" height="184" fill="#7a6858"/>
+  <circle cx="128" cy="152" r="60" fill="#117653"/>
+  <circle cx="125" cy="149" r="55" fill="#199e70"/>
+  <circle cx="128" cy="46" r="32" fill="#117653"/>
+  <circle cx="125" cy="43" r="27" fill="#199e70"/>
+  <polygon points="83,224 173,224 161,246 95,246" fill="#b5734f"/>
+  <rect x="76" y="204" width="104" height="20" rx="8" fill="#cb8862"/>
+</svg>

@@ -6,7 +6,7 @@
         xmlns:local="clr-namespace:Topiary.Desktop"
         xmlns:wpf="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         mc:Ignorable="d"
-        Title="Topiary - Disk Space Analyzer" Height="900" Width="1400" WindowStartupLocation="CenterScreen">
+        Title="Topiary - Disk Space Analyzer" Icon="topiary.ico" Height="900" Width="1400" WindowStartupLocation="CenterScreen">
     <Grid>
         <wpf:WebView2 x:Name="WebView" />
     </Grid>

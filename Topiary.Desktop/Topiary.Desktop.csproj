@@ -7,7 +7,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\assets\topiary.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <!-- Also embedded as a resource: ApplicationIcon alone sets the Win32 icon,
+       and letting WPF resolve Window.Icon from the .ico gives it every frame to
+       choose from instead of one rescaled bitmap. -->
+  <ItemGroup>
+    <Resource Include="..\assets\topiary.ico" Link="topiary.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2592.51" />

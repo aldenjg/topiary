@@ -1,9 +1,17 @@
-# Topiary — Windows disk space analyzer
+<p align="center">
+  <img src="assets/topiary-256.png" alt="" width="112" height="112">
+</p>
 
-[![CI](https://github.com/aldenjg/topiary/actions/workflows/ci.yml/badge.svg)](https://github.com/aldenjg/topiary/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/)
-[![React 19](https://img.shields.io/badge/React-19-61DAFB)](https://react.dev/)
+<h1 align="center">Topiary</h1>
+
+<p align="center">Windows disk space analyzer</p>
+
+<p align="center">
+  <a href="https://github.com/aldenjg/topiary/actions/workflows/ci.yml"><img src="https://github.com/aldenjg/topiary/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-8.0-512BD4" alt=".NET 8"></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-61DAFB" alt="React 19"></a>
+</p>
 
 Topiary answers one question — *what is using my disk, and what can I safely remove?*
 — and tries hard not to overstate its own answer.
