@@ -23,6 +23,17 @@ does the presenting. The two halves talk over a JSON message bridge.
 > below is implemented and tested. Public releases are not code-signed yet unless
 > you build them with your own certificate — see [docs/RELEASING.md](docs/RELEASING.md).
 
+## Download
+
+[**Releases**](https://github.com/aldenjg/topiary/releases) — Windows 10 or 11,
+64-bit. The installer bundles Microsoft's WebView2 bootstrapper and runs it only
+if the runtime is missing.
+
+Builds are published as pre-releases and are **not code-signed yet**, so
+SmartScreen shows "Windows protected your PC" on first run — choose **More
+info**, then **Run anyway**. Every release carries a `.sha256` next to the
+installer so you can check what you received against what was built.
+
 ## What it does
 
 - **Two size bases, both measured.** Every folder, file and file type reports both

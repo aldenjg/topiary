@@ -21,11 +21,16 @@ mislabelled.
 ## Code signing
 
 An unsigned installer triggers a SmartScreen warning and, for most users,
-reads as malware. **Do not publish an unsigned build.**
+reads as malware. **A stable release must be signed.**
 
-The release workflow builds unsigned when no certificate is configured, but marks
-the GitHub release as a **draft** so an unsigned build cannot silently become
-"Latest".
+Until a certificate exists, the workflow still publishes: an unsigned build goes
+out as a **pre-release** whose notes lead with the SmartScreen warning and the
+expected SHA-256. GitHub never promotes a pre-release to "Latest", so an unsigned
+build is downloadable by someone who sought it out but is never offered as the
+recommended download. A pre-1.0 version, or a tag with a pre-release suffix such
+as `v1.0.0-rc1`, is treated the same way regardless of signing.
+
+Only a signed tag at 1.0.0 or above, with no suffix, becomes "Latest".
 
 ### What you need
 
@@ -118,5 +123,7 @@ the published checksum identifies the exact artifact that was released.
 - [ ] `docs/BENCHMARKS.md` reflects the current build if the engines changed
 - [ ] `installer/webview2-bootstrapper.sha256` pinned
 - [ ] Signing secrets present in the repository
-- [ ] Tag pushed; workflow produced a **non-draft** release
+- [ ] Tag pushed; workflow produced the release you expected
+- [ ] A stable release is signed and shows as **Latest**; an unsigned or
+      pre-1.0 build shows as **Pre-release**
 - [ ] Installed the artifact on a clean machine and run one scan

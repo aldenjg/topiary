@@ -8,8 +8,9 @@ name: Release
 #
 # Code signing runs when the repository has the signing secrets configured (see
 # docs/RELEASING.md). Without them the job still succeeds but produces an
-# UNSIGNED installer and marks the release as a draft, so an unsigned build can
-# never become "Latest" by accident.
+# UNSIGNED installer and publishes it as a pre-release carrying a SmartScreen
+# warning, so an unsigned build is downloadable but can never become "Latest".
+# A pre-1.0 version, or a tag with a pre-release suffix, is treated the same way.
 
 on:
   push:
@@ -88,10 +89,46 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          $signed = "${{ steps.signing.outputs.signed }}" -eq "true"
+
           $installer = (Get-Item installer\output\TopiarySetup-*.exe).FullName
           $checksum = "$installer.sha256"
-          $draft = if ("${{ steps.signing.outputs.signed }}" -eq "true") { @() } else { @("--draft") }
-          gh release create "${{ github.ref_name }}" $installer $checksum `
-            --title "Topiary ${{ github.ref_name }}" `
-            --generate-notes `
-            @draft
+          $hash = (Get-Content $checksum).Split(" ")[0]
+
+          # Only a signed, 1.x-or-later tag with no pre-release suffix may become
+          # "Latest". Everything else publishes as a pre-release, which GitHub
+          # never promotes, so an unsigned or pre-1.0 build cannot be mistaken
+          # for the recommended download.
+          $prerelease = (-not $signed) -or $version.StartsWith("0.") -or $version.Contains("-")
+
+          $notes = @()
+          if (-not $signed) {
+            $notes += "> [!WARNING]"
+            $notes += "> **This build is not code-signed.** Windows SmartScreen will show"
+            $notes += '> "Windows protected your PC" the first time you run it. Choose'
+            $notes += "> **More info**, then **Run anyway**. Verify the checksum below before"
+            $notes += "> you do."
+            $notes += ""
+          }
+          $notes += "### Verify your download"
+          $notes += ""
+          $notes += '```powershell'
+          $notes += "(Get-FileHash .\$(Split-Path $installer -Leaf) -Algorithm SHA256).Hash"
+          $notes += '```'
+          $notes += ""
+          $notes += "Expected: ``$hash``"
+          $notes += ""
+          $notes += "Requires Windows 10 or 11, 64-bit. The installer bundles Microsoft's"
+          $notes += "WebView2 bootstrapper and runs it only if the runtime is missing."
+          $notes += ""
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          ($notes -join "`n") | Set-Content -Path $notesFile -Encoding utf8
+
+          # --notes-file is prepended to whatever --generate-notes produces.
+          $flags = @("--generate-notes", "--notes-file", $notesFile)
+          if ($prerelease) { $flags += "--prerelease" }
+
+          gh release create $tag $installer $checksum --title "Topiary $tag" @flags
