@@ -133,15 +133,12 @@ $bootstrapperHash = (Get-FileHash $bootstrapper -Algorithm SHA256).Hash
 Write-Host "    publisher: $($signature.SignerCertificate.Subject)" -ForegroundColor DarkGray
 Write-Host "    sha256:    $bootstrapperHash" -ForegroundColor DarkGray
 
-# An optional pin, for builds that must be bit-for-bit reproducible. Record the
-# hash above in this file to freeze the bootstrapper version.
-$pinFile = Join-Path $installerDir "webview2-bootstrapper.sha256"
-if (Test-Path $pinFile) {
-    $expected = (Get-Content $pinFile -Raw).Trim()
-    if ($expected -and $expected -ne $bootstrapperHash) {
-        throw "WebView2 bootstrapper hash mismatch.`n  expected: $expected`n  actual:   $bootstrapperHash`nDelete $bootstrapper to re-download, or update the pin deliberately."
-    }
-}
+# Deliberately not pinned to a hash. The Evergreen bootstrapper lives behind one
+# rolling fwlink that Microsoft re-points whenever it ships a new stub, so a
+# pinned SHA-256 does not freeze a version - it only fails the next release after
+# Microsoft updates, with nothing actually wrong. The signature check above is the
+# guarantee that survives those updates; the hash is printed so a build log says
+# exactly which stub shipped.
 
 # --------------------------------------------------------------------------
 # 4-5. Sign application binaries, then build the installer

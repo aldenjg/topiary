@@ -96,13 +96,18 @@ build script verifies before shipping it:
 
 1. `Get-AuthenticodeSignature` must report `Valid`.
 2. The signer subject must contain `O=Microsoft Corporation`.
-3. If `installer/webview2-bootstrapper.sha256` exists, the file's SHA-256 must
-   match it exactly.
 
-Any failure deletes the download and aborts the build. To pin a specific
-bootstrapper build, put its hash — printed by the script on every run — into that
-file. Pinning makes the installer reproducible; leaving it unpinned tracks
-Microsoft's current bootstrapper. Pin for a release.
+Either failure deletes the download and aborts the build, so an unsigned or
+unexpectedly-signed stub is never shipped.
+
+There is no SHA-256 pin, and adding one is a trap worth naming. The bootstrapper
+has a single rolling URL that Microsoft re-points whenever it ships a new stub —
+it changed between a local build and a CI build one day apart. A pinned hash
+therefore does not freeze a version; it just breaks the next release after
+Microsoft updates, with nothing actually wrong, and the fix is always to copy the
+new hash over the old one. The signature check is the property that holds across
+those updates. The hash is printed on every run, so a build log still records
+exactly which stub went into a given installer.
 
 ## Reproducibility
 
@@ -121,7 +126,6 @@ the published checksum identifies the exact artifact that was released.
 - [ ] `Directory.Build.props` and `Topiary.UI/package.json` carry the version
 - [ ] `dotnet test` and `npm test` pass
 - [ ] `docs/BENCHMARKS.md` reflects the current build if the engines changed
-- [ ] `installer/webview2-bootstrapper.sha256` pinned
 - [ ] Signing secrets present in the repository
 - [ ] Tag pushed; workflow produced the release you expected
 - [ ] A stable release is signed and shows as **Latest**; an unsigned or
