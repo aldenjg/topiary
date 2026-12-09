@@ -23,6 +23,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# A tag may be a pre-release (1.0.0-rc1). The assembly version and the
+# installer name keep the suffix; Windows file-version metadata cannot, so
+# Inno Setup gets the numeric part on its own.
+$numericVersion = ($Version -split "[-+]")[0]
+if ($numericVersion -notmatch '^\d+(\.\d+){0,3}$') {
+    throw "Version '$Version' does not start with a numeric version like 1.2.3."
+}
+
 $installerDir = $PSScriptRoot
 $repoRoot = Split-Path $installerDir -Parent
 $publishDir = Join-Path $installerDir "publish"
@@ -156,7 +165,7 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found - install from https://jrsoftware.org/isinfo.php" }
 
-& $iscc "/DAppVersion=$Version" "/DPublishDir=$publishDir" (Join-Path $installerDir "Topiary.iss")
+& $iscc "/DAppVersion=$Version" "/DNumericVersion=$numericVersion" "/DPublishDir=$publishDir" (Join-Path $installerDir "Topiary.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
 # --------------------------------------------------------------------------

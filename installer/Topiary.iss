@@ -8,6 +8,11 @@
 #ifndef PublishDir
   #define PublishDir "publish"
 #endif
+; AppVersion may carry a pre-release suffix (1.0.0-rc1); VersionInfoVersion
+; is a Windows file version and accepts digits and dots only.
+#ifndef NumericVersion
+  #define NumericVersion AppVersion
+#endif
 
 #define AppName "Topiary"
 #define AppPublisher "Alden Jimenez Gonzalez"
@@ -35,7 +40,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
 ; Version metadata Windows shows in the file properties and in Programs & Features.
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Disk Space Analyzer Setup
 VersionInfoProductName={#AppName}
