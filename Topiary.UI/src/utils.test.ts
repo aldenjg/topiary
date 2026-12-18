@@ -145,8 +145,8 @@ describe('exactness', () => {
 
 describe('paths', () => {
   it('finds the containing folder', () => {
-    expect(parentPath('C:\\Users\\Alden\\file.txt')).toBe('C:\\Users\\Alden');
-    expect(parentPath('C:\\Users\\Alden\\')).toBe('C:\\Users');
+    expect(parentPath('C:\\Users\\you\\file.txt')).toBe('C:\\Users\\you');
+    expect(parentPath('C:\\Users\\you\\')).toBe('C:\\Users');
   });
 
   it('does not climb above a drive root', () => {
@@ -200,7 +200,7 @@ describe('scan scope', () => {
   });
 
   it('descendants are within scope', () => {
-    expect(isWithin('C:\\Users\\Alden\\Documents', 'C:\\Users')).toBe(true);
+    expect(isWithin('C:\\Users\\you\\Documents', 'C:\\Users')).toBe(true);
   });
 
   it('ancestors and siblings are not', () => {
@@ -215,7 +215,7 @@ describe('scan scope', () => {
   });
 
   it('is case-insensitive, like Windows', () => {
-    expect(isWithin('c:\\users\\alden', 'C:\\Users')).toBe(true);
+    expect(isWithin('c:\\users\\you', 'C:\\Users')).toBe(true);
   });
 
   it('treats a whole-drive scan as containing everything on it', () => {

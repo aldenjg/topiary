@@ -121,7 +121,7 @@ export function buildCategorySlices(
     .sort((a, b) => (a.id === 'other' ? 1 : b.id === 'other' ? -1 : b.bytes - a.bytes));
 }
 
-/** "C:\Users\Alden\AppData" -> "AppData" (drive roots stay as-is) */
+/** "C:\Users\you\AppData" -> "AppData" (drive roots stay as-is) */
 export function baseName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, '');
   const index = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
@@ -249,7 +249,7 @@ export function isExactMeasurement(coverage: Coverage | null): boolean {
   return Boolean(coverage?.isComplete && coverage.countsHardLinksOnce && coverage.allocatedSizeMeasured);
 }
 
-/** "C:\Users\Alden\file.txt" -> "C:\Users\Alden". */
+/** "C:\Users\you\file.txt" -> "C:\Users\you". */
 export function parentPath(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, '');
   const index = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));

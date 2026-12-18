@@ -19,6 +19,15 @@ Topiary answers one question — *what is using my disk, and what can I safely r
 A C#/.NET 8 scanning engine does the measuring; a React UI in a WebView2 window
 does the presenting. The two halves talk over a JSON message bridge.
 
+<p align="center">
+  <img src="assets/screenshot.png" width="900"
+       alt="Topiary after scanning a drive: 385 GB used of 466 GB, a colour breakdown by category, a panel headed 'What this number covers' explaining the 3.6 GB it could not attribute to any file, and side-by-side lists of the largest folders and largest files.">
+</p>
+
+<p align="center">
+  <sub>Sample data, labelled as such in the app itself.</sub>
+</p>
+
 > **Status: pre-1.0.** The measurement, drill-down and privacy behaviour described
 > below is implemented and tested. Public releases are not code-signed yet unless
 > you build them with your own certificate — see [docs/RELEASING.md](docs/RELEASING.md).
@@ -54,10 +63,13 @@ window you interact with is never elevated. Scanning a folder asks for nothing.
   hiding the folder behind an exclusion.
 - **Drill-down.** Click any folder to see what is inside it, with recursive sizes,
   and keep going. There is also a global largest-files list.
-- **Two engines.** A standard directory walk that needs no privileges, and a fast
-  path that reads the NTFS master file table directly. Topiary never asks for
-  elevation for itself: the fast path runs in a short-lived elevated helper
-  process, so the window you interact with stays unprivileged.
+- **Two engines, and you do not pick.** A standard directory walk that needs no
+  privileges, and a fast path that reads the NTFS master file table directly.
+  Topiary decides from the path, because the table is read whole however little
+  of it you asked about: that pays for a whole drive and is far slower than a
+  walk for anything smaller. Topiary never asks for elevation for itself — the
+  fast path runs in a short-lived elevated helper process, so the window you
+  interact with stays unprivileged.
 - **Optional AI suggestions.** Off by default. Nothing is transmitted until you
   have seen exactly what would be sent and agreed to it. See
   [docs/PRIVACY.md](docs/PRIVACY.md).
