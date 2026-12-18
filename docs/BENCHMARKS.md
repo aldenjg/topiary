@@ -120,7 +120,31 @@ walk, which is also part of why the size figures differ — see *Cross-checking 
 engines* below.
 
 The cost is memory: **1,287 MB against 592 MB**. The whole table is indexed, where
-the walk streams a directory at a time.
+the walk streams a directory at a time. (Both are the peak across a three-run
+invocation, so they compare like with like; a single fast scan peaks nearer
+812 MB.)
+
+Coverage on a `C:\` run:
+
+```
+Unreadable      0 folders
+Junctions       0 not followed
+Hard links      42,380 counted once
+```
+
+The first two zeros are facts, not omissions: nothing is unreadable because the
+file table is read whole rather than opened directory by directory, and no
+junction is followed because each has its own record and is never traversed. The
+third used to read `0` as well, and that one was a defect — the engine already
+knew which files had several directory entries, since it must pick one inside the
+scan root to attribute the file to, but it never counted them. `describeCoverage`
+only speaks when the count is above zero, so the effect was not a visible
+contradiction but a silent omission: a fast scan told the reader nothing at all
+about hard links, while the same volume walked discloses 34,908 of them. The bench
+stated it outright — `Hard links 0 counted once`.
+
+It finds **more** links than the walk's 34,908 because it can see inside the 95
+directories the walk cannot open.
 
 **This path reads the physical disk when the volume device refuses it.** On the
 reference machine every read of `\\.\C:` fails with `ERROR_NOT_SUPPORTED`

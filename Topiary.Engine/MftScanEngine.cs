@@ -452,9 +452,13 @@ public sealed class MftScanEngine : IScanEngine
                         // directory, not another link, so it is not a candidate.
                         if (ns != 2)
                         {
+                            // Every entry is kept, including a second link in a
+                            // directory that already has one. Collapsing those was
+                            // harmless while this list only had to find *a* parent
+                            // inside the scan, but it is also the hard-link count
+                            // now, and a walk would have seen both entries.
                             links ??= new List<(int, string)>(2);
-                            if (!links.Any(l => l.Parent == (int)parent))
-                                links.Add(((int)parent, name));
+                            links.Add(((int)parent, name));
                         }
                     }
                 }
@@ -630,6 +634,7 @@ public sealed class MftScanEngine : IScanEngine
         var extensionStats = new Dictionary<string, (long Bytes, long Allocated, long Files)>();
         long totalFiles = 0, totalDirs = 0, totalBytes = 0, totalAllocated = 0;
         long excludedBytes = 0, excludedFiles = 0, excludedDirs = 0;
+        long dedupHardLinks = 0, dedupBytes = 0;
         long metadataBytes = 0;
 
         // Bounded "largest files" collectors: min-priority queues keep the top N
@@ -712,6 +717,25 @@ public sealed class MftScanEngine : IScanEngine
                 // Remember it: the reported path has to name the link the file was
                 // counted under, not whichever link the parser happened to prefer.
                 chosenLinks[i] = chosen.Value;
+
+                // This file is about to be counted once, under the link just chosen.
+                // Its other links inside the scan are the sightings a directory walk
+                // would have had to discard, and they are what the walker reports as
+                // deduplicated. A bare 0 made describeCoverage skip the disclosure
+                // altogether - it only speaks above zero - so a fast scan said
+                // nothing about links where a walk reports tens of thousands.
+                var linksInScan = 0;
+                foreach (var link in records.GetLinks(i))
+                {
+                    if (Resolve(link.Parent) == Included)
+                        linksInScan++;
+                }
+
+                if (linksInScan > 1)
+                {
+                    dedupHardLinks += linksInScan - 1;
+                    dedupBytes += (linksInScan - 1) * size;   // logical, as the walker counts it
+                }
             }
 
             var parentStatus = Resolve(parent);
@@ -846,8 +870,8 @@ public sealed class MftScanEngine : IScanEngine
             ExcludedDirectories: excludedDirs,
             UnreadableDirectories: 0,   // the MFT is read whole; nothing is skipped for permissions
             SkippedReparsePoints: 0,    // junctions have their own records and are never followed
-            DeduplicatedHardLinks: 0,
-            DeduplicatedBytes: 0,
+            DeduplicatedHardLinks: dedupHardLinks,
+            DeduplicatedBytes: dedupBytes,
             ExcludedRoots: excludedRoots,
             UnreadableSamples: Array.Empty<string>(),
             CountsHardLinksOnce: true,  // one MFT record is one file, however many links point at it

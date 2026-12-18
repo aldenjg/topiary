@@ -473,9 +473,96 @@ public class MftScanEngineTests
         Assert.DoesNotContain("not supported", refused.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [SkippableFact]
+    public async Task MftScan_SystemDrive_ReportsTheHardLinksItDeduplicated()
+    {
+        Skip.IfNot(MftScanEngine.IsSupported(@"C:\"),
+            "Raw MFT access needs an elevated process on an NTFS volume that permits direct reads.");
+
+        // Every Windows system volume has hard links in the tens of thousands -
+        // WinSxS is built out of them, and not double-counting them is the reason
+        // that folder no longer has to be excluded. Reporting none of them makes
+        // the UI drop the disclosure, so the scan quietly says less than a walk.
+        var engine = new MftScanEngine();
+        var request = new ScanRequest(@"C:\", Array.Empty<string>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+
+        ScanBatch? final = null;
+        await foreach (var batch in engine.ScanAsync(request, cts.Token))
+            final = batch;
+
+        Assert.NotNull(final);
+        Assert.True(final!.Coverage.CountsHardLinksOnce);
+        Assert.True(final.Coverage.DeduplicatedHardLinks > 0,
+            "a Windows system volume has hard links; the fast scan reported none");
+        Assert.True(final.Coverage.DeduplicatedBytes > 0,
+            $"{final.Coverage.DeduplicatedHardLinks:N0} links deduplicated but no bytes saved");
+    }
+
     // ------------------------------------------------------------------
     // Coverage accounting (aggregation over synthetic records, no admin needed)
     // ------------------------------------------------------------------
+
+    [Fact]
+    public void Aggregate_HardLinkedFileIsCountedOnceAndSaysSoWithANumber()
+    {
+        // The file is reachable from two directories. It must be counted once - and
+        // the coverage must report the sighting it dropped. A bare 0 made the UI
+        // skip the disclosure entirely, since describeCoverage only speaks above
+        // zero - so a fast scan said nothing about hard links while a walk of the
+        // same volume reports tens of thousands of them.
+        var records = NewVolume();
+        SetDirectory(records, 20, "dirA", parent: 5);
+        SetDirectory(records, 21, "dirB", parent: 5);
+        SetFile(records, 30, "payload.bin", parent: 20, size: 1_000_000, allocated: 1_003_520);
+        records.SetLinks(30, new List<(int Parent, string Name)> { (20, "payload.bin"), (21, "alias.bin") });
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(1L, batch.FilesScanned);
+        Assert.Equal(1_000_000L, batch.BytesTotal);
+        Assert.True(batch.Coverage.CountsHardLinksOnce);
+        Assert.Equal(1L, batch.Coverage.DeduplicatedHardLinks);
+        Assert.Equal(1_000_000L, batch.Coverage.DeduplicatedBytes);
+    }
+
+    [Fact]
+    public void Aggregate_TwoLinksInOneDirectoryStillCountAsADeduplication()
+    {
+        // The link list used to drop a second entry that shared a parent, because it
+        // existed only to find *a* directory inside the scan. A directory walk sees
+        // two entries here and discards one, so the count has to agree.
+        var records = NewVolume();
+        SetDirectory(records, 20, "dirA", parent: 5);
+        SetFile(records, 30, "payload.bin", parent: 20, size: 4_000, allocated: 4_096);
+        records.SetLinks(30, new List<(int Parent, string Name)> { (20, "payload.bin"), (20, "alias.bin") });
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(1L, batch.FilesScanned);
+        Assert.Equal(1L, batch.Coverage.DeduplicatedHardLinks);
+        Assert.Equal(4_000L, batch.Coverage.DeduplicatedBytes);
+    }
+
+    [Fact]
+    public void Aggregate_ThreeLinksDropTwoSightings()
+    {
+        var records = NewVolume();
+        SetDirectory(records, 20, "dirA", parent: 5);
+        SetDirectory(records, 21, "dirB", parent: 5);
+        SetDirectory(records, 22, "dirC", parent: 5);
+        SetFile(records, 30, "payload.bin", parent: 20, size: 500, allocated: 4_096);
+        records.SetLinks(30, new List<(int Parent, string Name)>
+        {
+            (20, "payload.bin"), (21, "alias.bin"), (22, "third.bin"),
+        });
+
+        var batch = AggregateVolume(records, @"C:\");
+
+        Assert.Equal(1L, batch.FilesScanned);
+        Assert.Equal(2L, batch.Coverage.DeduplicatedHardLinks);
+        Assert.Equal(1_000L, batch.Coverage.DeduplicatedBytes);
+    }
 
     [Fact]
     public void Aggregate_SparseMetafileDoesNotCountItsWholeRangeAsOccupied()
