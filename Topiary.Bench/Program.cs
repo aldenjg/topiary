@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Topiary.Engine;
@@ -42,9 +42,15 @@ internal static class Program
             var engine = CreateEngine(options.Engine, options.Path, out var engineName);
             if (engine is null)
             {
+                // Three different conditions land here, and naming only the first two
+                // sent anyone hitting the third to re-run a command that was already
+                // correct. A refused read looks exactly like a successful one until
+                // the read is attempted, which is what IsSupported now does.
                 Console.Error.WriteLine(
-                    "error: the MFT engine needs an elevated process on an NTFS volume. " +
-                    "Run this from an administrator prompt, or pass --engine walker.");
+                    "error: the MFT engine could not read this volume. It needs an " +
+                    "administrator prompt, an NTFS volume, and a volume that permits " +
+                    "direct reads - software filtering raw disk access, typically a " +
+                    "kernel anti-cheat driver, refuses them. Pass --engine walker instead.");
                 return 2;
             }
 

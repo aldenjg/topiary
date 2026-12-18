@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -313,8 +313,12 @@ public partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     Diagnostics.Log.Warn($"Fast scan failed for {path}; falling back to the standard walker.", ex);
+
+                    // The outcome first, then the reason. This used to read "The fast
+                    // scan could not run (The request is not supported)" - the OS's
+                    // words, which name no cause and suggest no remedy.
                     await PostWebMessage(new ScanErrorMessage(
-                        $"The fast scan could not run ({ex.Message}). Topiary used the standard scan instead.",
+                        $"Topiary used the standard scan instead. {ex.Message}",
                         session.Id, terminal: false));
                 }
             }
@@ -348,7 +352,12 @@ public partial class MainWindow : Window
         if (ElevatedScan.IsCurrentProcessElevated())
         {
             // Already elevated (the user started Topiary as administrator): no
-            // second process and no extra prompt needed.
+            // second process and no extra prompt needed. Ask first whether this
+            // volume will allow the read at all, so a refusal is reported as one
+            // rather than surfacing from the middle of the record parser.
+            if (!MftScanEngine.IsSupported(session.Path))
+                throw new RawVolumeReadRefusedException();
+
             await RunScan(session, new MftScanEngine(), excludes,
                 engineName: "Fast scan", detail: "NTFS master file table, read in this process");
             return;

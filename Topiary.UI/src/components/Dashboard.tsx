@@ -242,16 +242,26 @@ function FastScanOption() {
           <Zap className="h-3 w-3 text-accent" />
           Fast scan (reads the NTFS index directly)
         </span>
+        {/* Not "whole drives in seconds": that is a measurement, and the MFT path
+            has never been timed on a reference machine. State the mechanism, which
+            is known, and let the reader infer the rest. */}
         <span className="mt-1 flex items-start gap-1.5 text-ink-muted">
           {appInfo.isElevated ? (
-            <>Whole drives in seconds. This window is already running as administrator.</>
+            <>Skips the per-folder round trip, so it is usually faster. This window is already running as
+            administrator.</>
           ) : (
             <>
               <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" />
-              Whole drives in seconds. Windows will ask for administrator permission each time; only a small helper
-              process is elevated, never this window.
+              Skips the per-folder round trip, so it is usually faster. Windows will ask for administrator
+              permission each time; only a small helper process is elevated, never this window.
             </>
           )}
+        </span>
+        {/* Indented past the shield icon above, so both muted lines share a left edge.
+            0.75rem of icon plus the 0.375rem flex gap. */}
+        <span className={`mt-1 block text-ink-muted ${appInfo.isElevated ? '' : 'pl-[1.125rem]'}`}>
+          Where security software blocks direct disk access, Topiary reads the disk itself instead, and falls back
+          to the standard scan if that is blocked too.
         </span>
       </span>
     </label>

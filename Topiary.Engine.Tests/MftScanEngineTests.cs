@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using Topiary.Engine;
 
 namespace Topiary.Engine.Tests;
@@ -431,6 +431,46 @@ public class MftScanEngineTests
         Assert.True(final!.FilesScanned > 1_000, $"implausibly few files under C:\\Windows: {final.FilesScanned}");
         Assert.All(final.TopFolders, f =>
             Assert.StartsWith(@"C:\Windows\", f.Path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SkippableFact]
+    public async Task IsSupported_WhenTrue_MeansTheVolumeReallyAllowsTheRead()
+    {
+        Skip.IfNot(MftScanEngine.IsSupported(@"C:\"),
+            "Raw MFT access needs an elevated process on an NTFS volume that permits direct reads.");
+
+        // IsSupported used to answer from the volume handle and the geometry FSCTL
+        // alone. Both succeed on a machine whose anti-cheat driver refuses raw reads,
+        // so the app announced the feature, spent a UAC prompt on it, and only then
+        // failed - deep inside the record parser, in the operating system's words.
+        // The probe now performs the read it is predicting; this test is what stops
+        // the two drifting apart again.
+        var engine = new MftScanEngine();
+        var request = new ScanRequest(@"C:\", Array.Empty<string>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+
+        var failure = await Record.ExceptionAsync(async () =>
+        {
+            await foreach (var _ in engine.ScanAsync(request, cts.Token))
+                break; // the run list is read before the first batch, and that is the part under test
+        });
+
+        Assert.False(failure is RawVolumeReadRefusedException,
+            $"IsSupported said the read would work, then the scan refused it: {failure?.Message}");
+    }
+
+    [Fact]
+    public void RawVolumeReadRefused_ExplainsItselfInsteadOfQuotingWin32()
+    {
+        var refused = new RawVolumeReadRefusedException();
+
+        // The host shows this message to the user verbatim. It replaced the Win32
+        // string "The request is not supported", which named no cause, suggested no
+        // remedy, and arrived after the user had already approved a UAC prompt.
+        Assert.IsAssignableFrom<IOException>(refused);
+        Assert.Contains("fast scan", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("anti-cheat", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not supported", refused.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // ------------------------------------------------------------------

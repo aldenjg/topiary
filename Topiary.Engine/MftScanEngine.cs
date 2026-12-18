@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +14,23 @@ using Microsoft.Win32.SafeHandles;
 namespace Topiary.Engine;
 
 /// <summary>
+/// The volume opened and answered questions about its own geometry, but refused
+/// the raw read a fast scan depends on. Drivers that filter direct disk access
+/// do this - on a consumer machine kernel anti-cheat is the usual cause - and
+/// they refuse the read however it is aligned, so there is nothing a caller can
+/// adjust and retry.
+/// </summary>
+public sealed class RawVolumeReadRefusedException : IOException
+{
+    public RawVolumeReadRefusedException()
+        : base("This volume refused a direct read, so the fast scan cannot run on this " +
+               "machine. Software that filters raw disk access blocks it, which on a " +
+               "consumer machine usually means a kernel anti-cheat driver.")
+    {
+    }
+}
+
+/// <summary>
 /// Scans by reading the NTFS Master File Table directly from the raw volume
 /// (the WizTree technique): one sequential read of $MFT describes every file
 /// on the volume, avoiding a FindFirstFile round-trip per directory.
@@ -23,6 +40,7 @@ namespace Topiary.Engine;
 /// </summary>
 public sealed class MftScanEngine : IScanEngine
 {
+    private const uint FileRecordMagic = 0x454C4946; // "FILE", the MFT record signature
     private const int RootRecordNumber = 5;          // "." — the volume root directory
     private const int FirstUserRecordNumber = 16;    // records 0-15 are NTFS metafiles
     private const ulong FrnMask = 0xFFFFFFFFFFFF;    // low 48 bits of a file reference
@@ -50,8 +68,13 @@ public sealed class MftScanEngine : IScanEngine
             if (!drive.IsReady || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            using var volume = OpenVolume(pathRoot[0]);
-            return !volume.IsInvalid && TryGetVolumeData(volume, out _);
+            // Opening a device and asking it for geometry both succeed on a machine
+            // that refuses the reads themselves, so neither is evidence that a scan
+            // can run. OpenForReading performs the read the scan begins with, and
+            // tries the physical disk when the volume device refuses.
+            var result = OpenForReading(pathRoot[0], out var raw, out _);
+            raw?.Dispose();
+            return result == RawOpenResult.Ok;
         }
         catch
         {
@@ -96,13 +119,21 @@ public sealed class MftScanEngine : IScanEngine
         if (rootPath.Length < 2 || rootPath[1] != ':')
             throw new NotSupportedException("MFT scanning requires a local drive path (e.g. C:\\).");
 
-        using var volume = OpenVolume(rootPath[0]);
-        if (volume.IsInvalid)
-            throw new UnauthorizedAccessException(
-                $"Cannot open volume \\\\.\\{rootPath[0]}: — administrator rights are required for MFT scanning.");
+        var opened = OpenForReading(rootPath[0], out var raw, out var vol);
+        switch (opened)
+        {
+            case RawOpenResult.CannotOpen:
+                throw new UnauthorizedAccessException(
+                    $"Cannot open volume \\\\.\\{rootPath[0]}: — administrator rights are required for MFT scanning.");
+            case RawOpenResult.NoVolumeData:
+                throw new IOException("Failed to query NTFS volume data (FSCTL_GET_NTFS_VOLUME_DATA).");
+            case RawOpenResult.Refused:
+                throw new RawVolumeReadRefusedException();
+        }
 
-        if (!TryGetVolumeData(volume, out var vol))
-            throw new IOException("Failed to query NTFS volume data (FSCTL_GET_NTFS_VOLUME_DATA).");
+        using var volume = raw!;
+        if (volume.ViaPhysicalDisk)
+            Debug.WriteLine($"MFT: {rootPath[0]}: refused a direct read; reading disk at +{volume.BaseOffset}.");
 
         var mftRuns = ReadMftRunList(volume, vol);
         var recordCount = (int)Math.Min(int.MaxValue, vol.MftValidDataLength / vol.RecordSize);
@@ -119,17 +150,39 @@ public sealed class MftScanEngine : IScanEngine
     // Phase 1: locate and stream the raw $MFT
     // ---------------------------------------------------------------------
 
-    private static List<(long Lcn, long Clusters)> ReadMftRunList(SafeFileHandle volume, VolumeData vol)
+    /// <summary>
+    /// Reads the cluster holding MFT record 0. Returns false when the volume
+    /// refuses the read rather than throwing, because both callers treat a refusal
+    /// as an answer: one reports the feature unavailable, the other names it.
+    /// </summary>
+    private static bool TryReadFirstRecord(RawVolume raw, VolumeData vol, out byte[] buffer)
+    {
+        buffer = new byte[Math.Max(vol.BytesPerCluster, vol.RecordSize)];
+        try
+        {
+            return RandomAccess.Read(raw.Handle, buffer,
+                       raw.BaseOffset + vol.MftStartLcn * (long)vol.BytesPerCluster)
+                   >= vol.RecordSize;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static List<(long Lcn, long Clusters)> ReadMftRunList(RawVolume volume, VolumeData vol)
     {
         // Record 0 describes $MFT itself; its unnamed $DATA run-list tells us
         // where the table lives on disk (it may be fragmented into extents).
-        var readLen = Math.Max(vol.BytesPerCluster, vol.RecordSize);
-        var buffer = new byte[readLen];
-        if (RandomAccess.Read(volume, buffer, vol.MftStartLcn * vol.BytesPerCluster) < vol.RecordSize)
-            throw new IOException("Could not read the first MFT record.");
+        if (!TryReadFirstRecord(volume, vol, out var buffer))
+            throw new RawVolumeReadRefusedException();
 
         var record = buffer.AsSpan(0, vol.RecordSize);
-        if (BitConverter.ToUInt32(record) != 0x454C4946 /* "FILE" */ || !ApplyFixups(record))
+        if (BitConverter.ToUInt32(record) != FileRecordMagic || !ApplyFixups(record))
             throw new IOException("MFT record 0 is corrupt or not an NTFS FILE record.");
 
         int offset = BitConverter.ToUInt16(record.Slice(0x14));
@@ -162,7 +215,7 @@ public sealed class MftScanEngine : IScanEngine
     }
 
     private void ParseAllRecords(
-        SafeFileHandle volume,
+        RawVolume volume,
         VolumeData vol,
         List<(long Lcn, long Clusters)> runs,
         MftRecords records,
@@ -199,7 +252,8 @@ public sealed class MftScanEngine : IScanEngine
                 ct.ThrowIfCancellationRequested();
 
                 var toRead = (int)Math.Min(buffer.Length, runBytes - consumed);
-                var read = RandomAccess.Read(volume, buffer.AsSpan(0, toRead), lcn * vol.BytesPerCluster + consumed);
+                var read = RandomAccess.Read(volume.Handle, buffer.AsSpan(0, toRead),
+                    volume.BaseOffset + lcn * vol.BytesPerCluster + consumed);
                 if (read <= 0)
                     throw new IOException("Unexpected end of volume while reading the MFT.");
                 consumed += read;
@@ -933,6 +987,133 @@ public sealed class MftScanEngine : IScanEngine
     }
 
     private readonly record struct VolumeData(int BytesPerCluster, int RecordSize, long MftValidDataLength, long MftStartLcn);
+
+    /// <summary>
+    /// Where the raw reads go. Normally the volume device. Where that device
+    /// refuses them, the physical disk underneath, with <see cref="BaseOffset"/>
+    /// set to the byte offset at which the volume's partition starts.
+    /// </summary>
+    private sealed class RawVolume : IDisposable
+    {
+        public RawVolume(SafeFileHandle handle, long baseOffset, bool viaPhysicalDisk)
+        {
+            Handle = handle;
+            BaseOffset = baseOffset;
+            ViaPhysicalDisk = viaPhysicalDisk;
+        }
+
+        public SafeFileHandle Handle { get; }
+        public long BaseOffset { get; }
+        public bool ViaPhysicalDisk { get; }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    private enum RawOpenResult
+    {
+        Ok,
+        CannotOpen,     // no handle at all, which on a volume device means no admin rights
+        NoVolumeData,   // opened, but not an NTFS volume we can describe
+        Refused,        // both devices opened and described themselves, and both refused to be read
+    }
+
+    /// <summary>
+    /// Opens something the master file table can actually be read from.
+    ///
+    /// The volume device is tried first. On some machines it accepts the handle and
+    /// answers every FSCTL, yet fails each read with ERROR_NOT_SUPPORTED - a filter
+    /// driver on the volume stack, and nothing in the refusal says which or why.
+    /// The physical disk is a different device stack and is frequently not filtered,
+    /// so the same bytes can be read from there instead, offset by where the
+    /// partition starts. Treating the volume's refusal as the end of the story cost
+    /// this scanner its headline feature on every machine with such a driver.
+    /// </summary>
+    private static RawOpenResult OpenForReading(char driveLetter, out RawVolume? raw, out VolumeData vol)
+    {
+        raw = null;
+        vol = default;
+
+        var volume = OpenVolume(driveLetter);
+        if (volume.IsInvalid)
+        {
+            volume.Dispose();
+            return RawOpenResult.CannotOpen;
+        }
+
+        if (!TryGetVolumeData(volume, out vol))
+        {
+            volume.Dispose();
+            return RawOpenResult.NoVolumeData;
+        }
+
+        var direct = new RawVolume(volume, 0, viaPhysicalDisk: false);
+        if (ReadsRecordZero(direct, vol))
+        {
+            raw = direct;
+            return RawOpenResult.Ok;
+        }
+
+        // Only the read was blocked, so the volume handle can still say which disk
+        // and which partition this is.
+        var located = TryGetSingleDiskExtent(volume, out var diskNumber, out var partitionOffset);
+        volume.Dispose();
+        if (!located)
+            return RawOpenResult.Refused;
+
+        var disk = CreateFile($@"\\.\PhysicalDrive{diskNumber}", 0x80000000, 0x3,
+            IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (disk.IsInvalid)
+        {
+            disk.Dispose();
+            return RawOpenResult.Refused;
+        }
+
+        var viaDisk = new RawVolume(disk, partitionOffset, viaPhysicalDisk: true);
+        if (ReadsRecordZero(viaDisk, vol))
+        {
+            raw = viaDisk;
+            return RawOpenResult.Ok;
+        }
+
+        viaDisk.Dispose();
+        return RawOpenResult.Refused;
+    }
+
+    /// <summary>
+    /// A read that lands on a real MFT record. Reading the right number of bytes is
+    /// not enough on the physical-disk path: a wrong partition offset reads
+    /// something, just not the file table.
+    /// </summary>
+    private static bool ReadsRecordZero(RawVolume raw, VolumeData vol)
+    {
+        return TryReadFirstRecord(raw, vol, out var first)
+            && BitConverter.ToUInt32(first.AsSpan(0, vol.RecordSize)) == FileRecordMagic;
+    }
+
+    /// <summary>
+    /// The disk and byte offset the volume occupies. A volume spanning several
+    /// extents has no single offset, so it gets no physical-disk fallback.
+    /// </summary>
+    private static bool TryGetSingleDiskExtent(SafeFileHandle volume, out int diskNumber, out long startingOffset)
+    {
+        const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
+        diskNumber = 0;
+        startingOffset = 0;
+
+        var buffer = new byte[1024];
+        if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, IntPtr.Zero, 0,
+                buffer, buffer.Length, out var returned, IntPtr.Zero) || returned < 32)
+            return false;
+
+        // VOLUME_DISK_EXTENTS: the count at 0, then DISK_EXTENT[] from offset 8,
+        // each one a DWORD disk number padded out to an 8-byte-aligned offset pair.
+        if (BitConverter.ToInt32(buffer, 0) != 1)
+            return false;
+
+        diskNumber = BitConverter.ToInt32(buffer, 8);
+        startingOffset = BitConverter.ToInt64(buffer, 16);
+        return diskNumber >= 0 && startingOffset >= 0;
+    }
 
     private static SafeFileHandle OpenVolume(char driveLetter)
     {

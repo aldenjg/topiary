@@ -63,29 +63,35 @@ reference machine below they were.
 ## Reference results
 
 Machine: `DESKTOP-OGQ4KU6`, 12 logical processors, NVMe SSD, Windows 10 build
-19045. Volume `C:` — 465.2 GB NTFS, 1,767,123 files in 621,944 folders, real-time
-antivirus active. Measured 2026-08-26 with the current `main`.
+19045. Volume `C:` — 465.2 GB NTFS, 1,814,741 files in 654,738 folders, real-time
+antivirus active. Measured 2026-12-17 with the current `main`.
 
 ### Standard scan (Win32 directory walk, no elevation)
 
 | Target | Runs | Warm elapsed (median) | Files | Peak working set |
 |---|---|---|---|---|
-| `C:\` | 3 | **~19.2 s** | 1,767,123 | 608 MB |
-| `C:\Program Files` | 3 | **~0.20 s** | 114,676 | 64 MB |
+| `C:\` | 3 | **~18.7 s** | 1,814,741 | 592 MB |
+| `C:\Program Files` | 3 | **~0.22 s** | 116,112 | 65 MB |
 
 Coverage on the `C:\` run, reported by the harness:
 
 ```
-Unreadable      92 folders
-Junctions       99 not followed
-Hard links      44,885 counted once
-Logical size    354.2 GB
-Size on disk    356.8 GB
-Indexed folders 621,853
+Unreadable      95 folders
+Junctions       101 not followed
+Hard links      34,908 counted once
+Logical size    341.7 GB
+Size on disk    344.0 GB
+Indexed folders 654,644
 ```
 
-The 44,885 deduplicated hard links are the reason `WinSxS` no longer needs to be
+The 34,908 deduplicated hard links are the reason `WinSxS` no longer needs to be
 excluded to keep the total believable.
+
+Elapsed across those three runs was 58,811 ms, 18,549 ms and 18,650 ms in some
+order; the harness reports only min/median/max, so which run was which is not
+recorded and the slow one is not quoted as a cold figure. Running the same target
+from an *elevated* prompt is not comparable either: it reads folders an ordinary
+user cannot, and `C:\Program Files` grows from 116,112 files to 165,708.
 
 These figures replace earlier ones of ~30 s and 584 MB, taken before the walker
 was moved off the calling thread. The workers used to be invoked directly and
@@ -99,19 +105,49 @@ rather than as a change in the code.
 
 ### Fast scan (raw NTFS master file table)
 
-**Not measured.** The reference machine could not run an elevated process during
-measurement. The MFT reader is exercised for correctness by CI (GitHub's Windows
-runners are elevated) but its timing has not been recorded, so no figure is
-quoted. To measure it yourself, from an elevated prompt:
+| Target | Runs | Warm elapsed (median) | Files | Peak working set |
+|---|---|---|---|---|
+| `C:\` | 3 | **~12.3 s** | 1,877,979 | 1,287 MB |
 
-```powershell
-dotnet run --project Topiary.Bench -c Release -- "C:\" --engine mft --runs 3
-```
+Measured 2026-12-17 from an elevated prompt. Min 11,933 ms, max 12,415 ms — under
+4% spread, far tighter than the directory walk's, because the work is one long
+sequential read rather than a few hundred thousand metadata round-trips.
 
-The MFT path reads the file table in a few large sequential reads instead of one
-directory open per folder, so it is expected to be substantially faster — but
-"expected" is not a benchmark, and this file will only carry a number once one has
-been taken.
+Against the walk's 18.7 s that is **about a third quicker**, and it sees more:
+1,877,979 files in 696,313 folders against 1,814,741 in 654,738. Reading the file
+table is not subject to the directory ACLs that leave 95 folders unreadable to the
+walk, which is also part of why the size figures differ — see *Cross-checking the
+engines* below.
+
+The cost is memory: **1,287 MB against 592 MB**. The whole table is indexed, where
+the walk streams a directory at a time.
+
+**This path reads the physical disk when the volume device refuses it.** On the
+reference machine every read of `\\.\C:` fails with `ERROR_NOT_SUPPORTED`
+(Win32 50) — at any alignment, with a page-aligned buffer, buffered or not, and on
+both fixed volumes — while the very same bytes read correctly from
+`\\.\PhysicalDrive0` at the partition's offset. A filter driver sits on the
+volume device; the disk is a separate device stack and is not filtered. Two kernel
+anti-cheat drivers are loaded here (`FACEIT.sys`, a minifilter at altitude 389451,
+and Vanguard's `vgk.sys`, not a minifilter at all) and which one refuses has never
+been isolated — which no longer matters, because the scan no longer depends on the
+answer.
+
+Finding the partition offset works even on the refused handle:
+`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` is a control code, not a read. A volume
+spanning more than one extent gets no fallback, because a single offset would not
+describe it. Both devices are validated by the `FILE` signature of MFT record 0
+before a scan proceeds — a wrong partition offset reads *something*, just not the
+file table.
+
+Two things were measured on the way here and are recorded so nobody repeats them.
+`FSCTL_GET_NTFS_FILE_RECORD` reads MFT records through the filesystem and works
+where raw volume reads are refused, but retrieving all 3,463,936 records of `C:`
+took **41.1 s** — slower than the walk it would replace, before parsing anything.
+And sampling lied about it: the first 50,000 records averaged 5.82 µs each
+(projecting ~20 s) and re-reading that same range gave 2.79 µs (projecting under
+10 s), while the true whole-table average is 11.87 µs. A 3.4 GB MFT outgrows the
+cache. Time the whole job.
 
 ## Cross-checking the engines
 

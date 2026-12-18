@@ -218,8 +218,11 @@ Full details: [docs/PRIVACY.md](docs/PRIVACY.md).
   portable equivalent.
 - **Fast scan needs administrator rights** and an NTFS volume; Windows prompts
   each time, unless you started Topiary as administrator, in which case it reads
-  the volume in-process without a second prompt. The standard scan always works.
-- **Peak memory scales with file and folder count** — roughly 610 MB for a
+  the volume in-process without a second prompt. Where security software refuses
+  direct reads of the volume — a kernel anti-cheat driver usually — Topiary reads
+  the same data from the physical disk instead. If both refuse, it runs the
+  standard scan and tells you why. The standard scan always works.
+- **Peak memory scales with file and folder count** — roughly 590 MB for a
   1.8 M-file volume. Very large volumes will use more.
 - **Cloud placeholders** (OneDrive Files On-Demand) occupy almost nothing on disk
   and are reported that way; their logical size can be far larger.
