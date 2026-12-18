@@ -36,9 +36,9 @@ a `.sha256` next to the installer so you can check what you received against
 what was built.
 
 Topiary installs for the current user, under `%LOCALAPPDATA%\Programs\Topiary`,
-and never asks for administrator rights to install. It asks once per *fast scan*,
-for a separate helper process that reads the NTFS index directly — the window
-you interact with is never elevated.
+and never asks for administrator rights to install. Scanning a whole NTFS drive
+asks once, for a separate helper process that reads the NTFS index directly — the
+window you interact with is never elevated. Scanning a folder asks for nothing.
 
 ## What it does
 
@@ -216,12 +216,15 @@ Full details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 - **Windows only.** Raw NTFS access and the Win32 enumeration APIs have no
   portable equivalent.
-- **Fast scan needs administrator rights** and an NTFS volume; Windows prompts
-  each time, unless you started Topiary as administrator, in which case it reads
-  the volume in-process without a second prompt. Where security software refuses
-  direct reads of the volume — a kernel anti-cheat driver usually — Topiary reads
-  the same data from the physical disk instead. If both refuse, it runs the
-  standard scan and tells you why. The standard scan always works.
+- **You do not choose the engine, and scanning a whole drive needs administrator
+  rights.** Topiary reads the NTFS index for a whole NTFS drive and walks the
+  directories for anything smaller. That is not a fallback: the index is read
+  whole however little you asked about, so a walk of a folder is some two orders
+  of magnitude quicker and asks for no rights at all. Windows prompts once per
+  whole-drive scan, unless you started Topiary as administrator. Where security
+  software refuses direct reads of the volume — a kernel anti-cheat driver
+  usually — Topiary reads the same data from the physical disk instead, and if
+  both refuse it walks the drive and tells you why.
 - **Peak memory scales with file and folder count** — roughly 590 MB for a
   1.8 M-file volume. Very large volumes will use more.
 - **Cloud placeholders** (OneDrive Files On-Demand) occupy almost nothing on disk

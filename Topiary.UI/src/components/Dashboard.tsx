@@ -8,9 +8,7 @@ import {
   HardDrive,
   Play,
   Settings,
-  ShieldAlert,
   X,
-  Zap,
 } from 'lucide-react';
 import { useStore } from '../store';
 import { formatBytes, hasBridge } from '../utils';
@@ -172,8 +170,6 @@ function EmptyState({
         </div>
       )}
 
-      <FastScanOption />
-
       <div className="mt-8 flex w-full max-w-md items-center gap-3 text-xs text-ink-muted">
         <div className="h-px flex-1 bg-hairline" />
         or scan a specific folder
@@ -215,55 +211,5 @@ function EmptyState({
         </button>
       </form>
     </div>
-  );
-}
-
-/**
- * The fast scan reads the NTFS master file table, which needs administrator
- * rights. Topiary never asks for elevation for itself, so choosing this prompts
- * Windows per scan and does the reading in a short-lived helper process. When the
- * user has deliberately started Topiary as administrator, the prompt is redundant
- * and the read happens in-process — the copy below reflects whichever is true.
- */
-function FastScanOption() {
-  const { appInfo, useFastScan, setUseFastScan } = useStore();
-  if (!appInfo?.fastScanAvailable) return null;
-
-  return (
-    <label className="mt-6 flex max-w-lg cursor-pointer items-start gap-2.5 rounded-lg border border-hairline bg-surface px-4 py-3 text-left">
-      <input
-        type="checkbox"
-        checked={useFastScan}
-        onChange={(e) => setUseFastScan(e.target.checked)}
-        className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-accent)]"
-      />
-      <span className="text-xs">
-        <span className="flex items-center gap-1.5 font-medium text-ink-secondary">
-          <Zap className="h-3 w-3 text-accent" />
-          Fast scan (reads the NTFS index directly)
-        </span>
-        {/* Not "whole drives in seconds": that is a measurement, and the MFT path
-            has never been timed on a reference machine. State the mechanism, which
-            is known, and let the reader infer the rest. */}
-        <span className="mt-1 flex items-start gap-1.5 text-ink-muted">
-          {appInfo.isElevated ? (
-            <>Skips the per-folder round trip, so it is usually faster. This window is already running as
-            administrator.</>
-          ) : (
-            <>
-              <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" />
-              Skips the per-folder round trip, so it is usually faster. Windows will ask for administrator
-              permission each time; only a small helper process is elevated, never this window.
-            </>
-          )}
-        </span>
-        {/* Indented past the shield icon above, so both muted lines share a left edge.
-            0.75rem of icon plus the 0.375rem flex gap. */}
-        <span className={`mt-1 block text-ink-muted ${appInfo.isElevated ? '' : 'pl-[1.125rem]'}`}>
-          Where security software blocks direct disk access, Topiary reads the disk itself instead, and falls back
-          to the standard scan if that is blocked too.
-        </span>
-      </span>
-    </label>
   );
 }

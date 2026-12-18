@@ -225,7 +225,7 @@ public partial class MainWindow : Window
         switch (message)
         {
             case StartScanMessage start:
-                await StartScan(start.path, start.excludes ?? Array.Empty<string>(), start.mode);
+                await StartScan(start.path, start.excludes ?? Array.Empty<string>());
                 break;
             case CancelScanMessage cancel:
                 CancelScan(cancel.scanId);
@@ -270,7 +270,7 @@ public partial class MainWindow : Window
     // Scanning
     // -----------------------------------------------------------------
 
-    private async Task StartScan(string path, string[] excludes, string? mode)
+    private async Task StartScan(string path, string[] excludes)
     {
         path = (path ?? string.Empty).Trim().Trim('"');
         if (path.Length == 2 && path[1] == ':')
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
         var session = new ScanSession(path);
         _activeScan = session;
 
-        var wantsFastScan = string.Equals(mode, "fast", StringComparison.OrdinalIgnoreCase);
+        var wantsFastScan = ShouldUseFastScan(path);
         Diagnostics.Log.Info($"Scan {session.Id} starting: {path} (mode: {(wantsFastScan ? "fast" : "standard")})");
 
         try
@@ -682,23 +682,53 @@ public partial class MainWindow : Window
         await PostWebMessage(new AppInfoMessage(
             Diagnostics.AppVersion,
             ElevatedScan.IsCurrentProcessElevated(),
-            FastScanAvailable(),
             Diagnostics.WebView2Version()));
         await PostWebMessage(new AIConsentStatusMessage(_settingsService.LoadAIConsent()));
     }
 
-    /// <summary>Fast scanning only means anything if there is a local NTFS volume to read.</summary>
-    private static bool FastScanAvailable()
+    /// <summary>
+    /// Whether this path is worth reading the master file table for.
+    ///
+    /// The table is read whole however little of it you asked about, so the fast
+    /// scan costs about the same for a folder as for the drive it sits on: on the
+    /// reference machine ~11.5 s either way, against 0.06 s for a directory walk of
+    /// a 12,500-file folder. It only wins on a whole volume, where it is ~12.3 s
+    /// against ~18.7 s and sees the folders a walk cannot open. It also needs NTFS
+    /// and administrator rights, neither of which a walk asks for.
+    ///
+    /// So this is not a preference, and it was a mistake to offer it as one: the
+    /// right engine follows from the path, and the user cannot be expected to know
+    /// that scanning their Downloads folder the "fast" way is 188 times slower.
+    /// </summary>
+    internal static bool ShouldUseFastScan(string path)
     {
         try
         {
-            return DriveInfo.GetDrives().Any(d =>
-                d.IsReady && d.DriveType == DriveType.Fixed &&
-                string.Equals(d.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root))
+                return false;
+
+            // Anything short of the whole volume is cheaper to walk.
+            if (!string.Equals(full.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            // A UNC root has no volume to read raw, whatever it is formatted as.
+            if (root.StartsWith(@"\\", StringComparison.Ordinal))
+                return false;
+
+            var drive = new DriveInfo(root);
+            return drive.IsReady
+                && drive.DriveType == DriveType.Fixed
+                && string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception)
         {
-            return false;
+            return false;   // removable, unformatted, disconnected: walk it
         }
     }
 

@@ -91,17 +91,19 @@ describe('scan lifecycle', () => {
     expect(useStore.getState().scanEngine).toBe('Fast scan');
   });
 
-  it('sends the mode the user chose', () => {
-    useStore.getState().setUseFastScan(true);
+  it('asks for a path and leaves the engine to the host', () => {
+    // The UI used to send mode: 'fast' | 'standard' from a checkbox. Which engine
+    // suits a path depends on whether it is a whole NTFS volume, which the host
+    // knows and the front end does not.
     useStore.getState().startScan('D:\\');
 
-    expect(bridge.sent.at(-1)).toEqual({ type: 'StartScan', path: 'D:\\', excludes: [], mode: 'fast' });
+    expect(bridge.sent.at(-1)).toEqual({ type: 'StartScan', path: 'D:\\', excludes: [] });
   });
 
-  it('defaults to the unprivileged scan', () => {
+  it('names no engine at all', () => {
     useStore.getState().startScan('D:\\');
 
-    expect(bridge.sent.at(-1)).toMatchObject({ mode: 'standard' });
+    expect(bridge.sent.at(-1)).not.toHaveProperty('mode');
   });
 
   it('cancels with the id of the scan on screen', () => {
@@ -503,28 +505,19 @@ describe('AI answers are scoped to the request that asked', () => {
 });
 
 describe('app info', () => {
-  it('prefers the fast scan when the window is already elevated', () => {
+  it('records what the host reports about itself', () => {
     bridge.receive({
       type: 'AppInfo',
       version: '1.0.0',
       isElevated: true,
-      fastScanAvailable: true,
       webView2Version: '126',
     });
 
-    expect(useStore.getState().useFastScan).toBe(true);
-  });
-
-  it('leaves the choice alone when elevation would cost a prompt', () => {
-    bridge.receive({
-      type: 'AppInfo',
+    expect(useStore.getState().appInfo).toEqual({
       version: '1.0.0',
-      isElevated: false,
-      fastScanAvailable: true,
+      isElevated: true,
       webView2Version: '126',
     });
-
-    expect(useStore.getState().useFastScan).toBe(false);
   });
 });
 

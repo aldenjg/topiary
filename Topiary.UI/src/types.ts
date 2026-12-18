@@ -1,9 +1,8 @@
 // Message types matching the C# definitions in Topiary.Desktop/Messages.cs.
 
-export type ScanMode = "standard" | "fast";
 
 export type FromWebMessage =
-  | { type: "StartScan"; path: string; excludes: string[]; mode: ScanMode }
+  | { type: "StartScan"; path: string; excludes: string[] }
   | { type: "CancelScan"; scanId: string | null }
   | { type: "OpenPath"; path: string }
   | { type: "DrillDown"; path: string; scanId: string | null; requestId: string }
@@ -70,7 +69,7 @@ export type ToWebMessage =
   | { type: "AIConsentStatus"; enabled: boolean }
   | { type: "ApiKeyStatus"; hasKey: boolean; source: ApiKeySource }
   | { type: "FolderPicked"; path: string | null }
-  | { type: "AppInfo"; version: string; isElevated: boolean; fastScanAvailable: boolean; webView2Version: string }
+  | { type: "AppInfo"; version: string; isElevated: boolean; webView2Version: string }
   | { type: "DiagnosticsExported"; path: string | null; error: string | null };
 
 /**
@@ -143,7 +142,6 @@ export interface DriveInfo {
 export interface AppInfo {
   version: string;
   isElevated: boolean;
-  fastScanAvailable: boolean;
   webView2Version: string;
 }
 
@@ -196,7 +194,6 @@ export interface ScanState {
   currentPath: string;
   scanEngine: string;
   scanEngineDetail: string;
-  useFastScan: boolean;
   drives: DriveInfo[];
   sizeBasis: SizeBasis;
   progress: {

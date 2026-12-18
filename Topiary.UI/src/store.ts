@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DirectoryView, ScanMode, ScanState, SizeBasis, ToWebMessage } from './types';
+import type { DirectoryView, ScanState, SizeBasis, ToWebMessage } from './types';
 import { addMessageListener, hasBridge, postMessage } from './utils';
 
 interface AppStore extends ScanState {
@@ -14,7 +14,6 @@ interface AppStore extends ScanState {
   requestAppInfo: () => void;
   browseForFolder: () => void;
   setSizeBasis: (basis: SizeBasis) => void;
-  setUseFastScan: (enabled: boolean) => void;
   dismissError: () => void;
   reset: () => void;
   generateAIInsights: () => void;
@@ -63,7 +62,6 @@ export const useStore = create<AppStore>((set, get) => ({
   currentPath: '',
   scanEngine: '',
   scanEngineDetail: '',
-  useFastScan: false,
   drives: [],
   sizeBasis: 'allocated',
   progress: { ...emptyProgress },
@@ -92,7 +90,6 @@ export const useStore = create<AppStore>((set, get) => ({
       return;
     }
 
-    const mode: ScanMode = get().useFastScan ? 'fast' : 'standard';
     pendingAiRequestId = null;
     pendingDirectoryRequestId = null;
 
@@ -117,7 +114,7 @@ export const useStore = create<AppStore>((set, get) => ({
       aiPreview: null,
     });
 
-    postMessage({ type: 'StartScan', path, excludes, mode });
+    postMessage({ type: 'StartScan', path, excludes });
   },
 
   cancelScan: () => {
@@ -173,7 +170,6 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   setSizeBasis: (sizeBasis: SizeBasis) => set({ sizeBasis }),
-  setUseFastScan: (useFastScan: boolean) => set({ useFastScan }),
 
   dismissError: () => set({ error: null }),
 
@@ -366,11 +362,8 @@ export const useStore = create<AppStore>((set, get) => ({
           appInfo: {
             version: message.version,
             isElevated: message.isElevated,
-            fastScanAvailable: message.fastScanAvailable,
             webView2Version: message.webView2Version,
           },
-          // Already elevated? Then the fast scan costs nothing extra, so default to it.
-          useFastScan: message.isElevated && message.fastScanAvailable ? true : get().useFastScan,
         });
         break;
 
@@ -515,7 +508,7 @@ export function demoSnapshot(): Partial<ScanState> {
     aiConsent: false,
     aiStatus: 'idle',
     aiInsights: [],
-    appInfo: { version: '1.0.0', isElevated: false, fastScanAvailable: true, webView2Version: 'demo' },
+    appInfo: { version: '1.0.0', isElevated: false, webView2Version: 'demo' },
   };
 }
 

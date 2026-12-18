@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 
 namespace Topiary.Desktop.Tests;
 
@@ -18,24 +18,26 @@ public class MessageContractTests
     [Fact]
     public void StartScan_DeserializesFromWebPayload()
     {
-        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": ["node_modules"], "mode": "fast" }""";
+        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": ["node_modules"] }""";
 
         var message = JsonSerializer.Deserialize<FromWebMessage>(json, Options);
 
         var start = Assert.IsType<StartScanMessage>(message);
         Assert.Equal("C:\\", start.path);
         Assert.Equal(new[] { "node_modules" }, start.excludes);
-        Assert.Equal("fast", start.mode);
     }
 
     [Fact]
-    public void StartScan_ModeIsOptional_AndDefaultsToTheUnprivilegedScan()
+    public void StartScan_IgnoresAnEngineNameFromAnOlderFrontEnd()
     {
-        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": [] }""";
+        // The UI used to choose the engine and send mode: "fast". A stale bundle
+        // left in the WebView cache must still be able to start a scan - and must
+        // not get its way either, because the host decides now.
+        const string json = """{ "type": "StartScan", "path": "C:\\", "excludes": [], "mode": "fast" }""";
 
         var start = Assert.IsType<StartScanMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
 
-        Assert.Null(start.mode);
+        Assert.Equal("C:\\", start.path);
     }
 
     [Fact]
@@ -255,15 +257,42 @@ public class MessageContractTests
     }
 
     [Fact]
-    public void AppInfo_TellsTheUiWhetherFastScanningIsWorthOffering()
+    public void AppInfo_DescribesTheHostWithoutOfferingAnEngineChoice()
     {
         var json = JsonSerializer.Serialize<ToWebMessage>(
-            new AppInfoMessage("1.2.3", isElevated: false, fastScanAvailable: true, webView2Version: "126.0.1"), Options);
+            new AppInfoMessage("1.2.3", isElevated: false, webView2Version: "126.0.1"), Options);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Assert.Equal("1.2.3", root.GetProperty("version").GetString());
         Assert.False(root.GetProperty("isElevated").GetBoolean());
-        Assert.True(root.GetProperty("fastScanAvailable").GetBoolean());
+
+        // fastScanAvailable used to ride along so the UI could decide whether to
+        // show a checkbox. There is no checkbox: the host picks the engine from
+        // the path, and a field nothing reads is a field that rots.
+        Assert.False(root.TryGetProperty("fastScanAvailable", out _));
+    }
+
+    [Theory]
+    // A whole NTFS volume is the only shape the master file table pays for.
+    [InlineData(@"C:\", true)]
+    [InlineData(@"C:\\", true)]
+    [InlineData("c:/", true)]
+    // Any subtree: the table is read whole either way, so a walk is far cheaper.
+    [InlineData(@"C:\Windows", false)]
+    [InlineData(@"C:\Users\someone\Downloads", false)]
+    // No volume to read raw.
+    [InlineData(@"\\server\share", false)]
+    [InlineData("", false)]
+    public void ShouldUseFastScan_FollowsThePathRatherThanAPreference(string path, bool expected)
+    {
+        // The drive letter in these cases is the one the test host runs from, so
+        // the NTFS and fixed-disk checks are exercised for real on the true cases.
+        var actual = MainWindow.ShouldUseFastScan(path);
+
+        if (expected && !OperatingSystem.IsWindows())
+            return;
+
+        Assert.Equal(expected, actual);
     }
 }

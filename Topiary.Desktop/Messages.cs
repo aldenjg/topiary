@@ -1,4 +1,4 @@
-using System.Text.Json.Serialization;
+﻿using System.Text.Json.Serialization;
 
 namespace Topiary.Desktop;
 
@@ -27,10 +27,11 @@ namespace Topiary.Desktop;
 public abstract record FromWebMessage;
 
 /// <summary>
-/// <paramref name="mode"/> is "standard" (unprivileged directory walk) or "fast"
-/// (raw MFT read, which needs administrator rights and may trigger a UAC prompt).
+/// No engine is named. Which one suits a path is a question about the filesystem
+/// and the volume - see MainWindow.ShouldUseFastScan - and the UI is not in a
+/// position to answer it.
 /// </summary>
-public sealed record StartScanMessage(string path, string[] excludes, string? mode = null) : FromWebMessage;
+public sealed record StartScanMessage(string path, string[] excludes) : FromWebMessage;
 public sealed record CancelScanMessage(string? scanId = null) : FromWebMessage;
 public sealed record OpenPathMessage(string path) : FromWebMessage;
 public sealed record DrillDownMessage(string path, string? scanId = null, string? requestId = null) : FromWebMessage;
@@ -121,7 +122,6 @@ public sealed record FolderPickedMessage(string? path) : ToWebMessage;
 public sealed record AppInfoMessage(
     string version,
     bool isElevated,
-    bool fastScanAvailable,
     string webView2Version) : ToWebMessage;
 
 public sealed record DiagnosticsExportedMessage(string? path, string? error) : ToWebMessage;
