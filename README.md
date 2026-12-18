@@ -29,10 +29,11 @@ does the presenting. The two halves talk over a JSON message bridge.
 64-bit. The installer bundles Microsoft's WebView2 bootstrapper and runs it only
 if the runtime is missing.
 
-Builds are published as pre-releases and are **not code-signed yet**, so
-SmartScreen shows "Windows protected your PC" on first run — choose **More
-info**, then **Run anyway**. Every release carries a `.sha256` next to the
-installer so you can check what you received against what was built.
+While Topiary is pre-1.0 every release is labelled a pre-release. Builds are
+also **not code-signed yet**, so SmartScreen shows "Windows protected your PC"
+on first run — choose **More info**, then **Run anyway**. Every release carries
+a `.sha256` next to the installer so you can check what you received against
+what was built.
 
 Topiary installs for the current user, under `%LOCALAPPDATA%\Programs\Topiary`,
 and never asks for administrator rights to install. It asks once per *fast scan*,

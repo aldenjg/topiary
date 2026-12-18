@@ -20,17 +20,24 @@ mislabelled.
 
 ## Code signing
 
-An unsigned installer triggers a SmartScreen warning and, for most users,
-reads as malware. **A stable release must be signed.**
+An unsigned installer triggers a SmartScreen warning, which costs downloads and,
+to a wary reader, looks like what malware looks like. Signing is worth doing once
+a release has an audience to lose.
 
-Until a certificate exists, the workflow still publishes: an unsigned build goes
-out as a **pre-release** whose notes lead with the SmartScreen warning and the
-expected SHA-256. GitHub never promotes a pre-release to "Latest", so an unsigned
-build is downloadable by someone who sought it out but is never offered as the
-recommended download. A pre-1.0 version, or a tag with a pre-release suffix such
-as `v1.0.0-rc1`, is treated the same way regardless of signing.
+It is not, however, what makes a release stable, and the workflow used to treat
+it that way: nothing could become "Latest" unsigned. That tied the project's
+version number to a yearly invoice and left `/releases/latest` returning 404 for
+every tool that reads it — package managers included. The two questions are now
+separate.
 
-Only a signed tag at 1.0.0 or above, with no suffix, becomes "Latest".
+**What decides "Latest"**: a tag at 1.0.0 or above with no pre-release suffix.
+Nothing else. A pre-1.0 version, or a suffix such as `v1.0.0-rc1`, publishes as a
+pre-release.
+
+**What signing decides**: whether the notes open with a SmartScreen warning, and
+whether Windows can name the publisher. An unsigned build says so in its own
+release notes, directly above the checksum, however it is labelled — so a reader
+is told plainly either way.
 
 ### What you need
 
@@ -126,8 +133,9 @@ the published checksum identifies the exact artifact that was released.
 - [ ] `Directory.Build.props` and `Topiary.UI/package.json` carry the version
 - [ ] `dotnet test` and `npm test` pass
 - [ ] `docs/BENCHMARKS.md` reflects the current build if the engines changed
-- [ ] Signing secrets present in the repository
+- [ ] Signing secrets present, if this release is meant to be signed
 - [ ] Tag pushed; workflow produced the release you expected
-- [ ] A stable release is signed and shows as **Latest**; an unsigned or
-      pre-1.0 build shows as **Pre-release**
+- [ ] A 1.x tag with no suffix shows as **Latest**; a pre-1.0 or suffixed tag
+      shows as **Pre-release**
+- [ ] An unsigned build carries the SmartScreen warning in its notes
 - [ ] Installed the artifact on a clean machine and run one scan
