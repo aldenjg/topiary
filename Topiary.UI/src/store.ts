@@ -442,13 +442,16 @@ export function demoSnapshot(): Partial<ScanState> {
     currentPath: 'C:\\',
     scanEngine: 'Fast scan',
     scanEngineDetail: 'NTFS master file table, read by an elevated helper process',
-    elapsedMs: 4213,
+    // The rate measured on the reference machine (docs/BENCHMARKS.md: 1,877,979
+    // files in 12.3 s), applied to this file count. The README screenshot is taken
+    // from this data, so a faster figure here would be a performance claim.
+    elapsedMs: 10_500,
     progress: {
       filesScanned: 1599616,
       dirsScanned: 412223,
       bytesTotal: gb(378.1),
       allocatedBytesTotal: gb(381.4),
-      filesPerSec: 379_500,
+      filesPerSec: 152_300,
     },
     coverage: {
       excludedBytes: 0,
