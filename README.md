@@ -63,6 +63,12 @@ window you interact with is never elevated. Scanning a folder asks for nothing.
   hiding the folder behind an exclusion.
 - **Drill-down.** Click any folder to see what is inside it, with recursive sizes,
   and keep going. There is also a global largest-files list.
+- **Deletes to the Recycle Bin, never past it.** Any file or folder in the results
+  can be moved to the bin after a confirmation that measures it afresh. If the bin
+  cannot hold it, Topiary refuses rather than deleting it for good. It also refuses
+  Windows, Program Files, ProgramData, your profile's standard folders, other
+  accounts' files and cloud-only files. It does not claim to have freed space,
+  because nothing is freed until you empty the bin.
 - **Two engines, and you do not pick.** A standard directory walk that needs no
   privileges, and a fast path that reads the NTFS master file table directly.
   Topiary decides from the path, because the table is read whole however little
@@ -221,6 +227,10 @@ Full details: [docs/PRIVACY.md](docs/PRIVACY.md).
 - Fast scanning runs in a separate, headless, elevated instance of the same
   executable that accepts nothing but a folder to scan and exits when done. It
   never writes, deletes, or launches anything.
+- Deleting takes two steps. The page asks about a path; the host checks it,
+  resolves links to where they really lead, and measures it. The confirmation
+  names only that request, never a path. Deletion runs with your own permissions,
+  and is switched off if you started Topiary as administrator.
 - Every scan carries an id; results, drill-downs and AI answers that belong to a
   scan you have left are discarded rather than displayed.
 
@@ -243,7 +253,10 @@ Full details: [docs/PRIVACY.md](docs/PRIVACY.md).
   and are reported that way; their logical size can be far larger.
 - **Shadow copies and filesystem metadata** are real occupied space that no file
   accounts for. Topiary shows the gap rather than folding it into a folder.
-- No export, no deletion from inside the app, no multi-drive scanning yet.
+- **Deletion is one item at a time**, on fixed drives only: USB sticks and network
+  shares have no Recycle Bin. Totals on screen are not adjusted afterwards; the app
+  says so and offers to scan again.
+- No export and no multi-drive scanning yet.
 
 ## Contributing
 

@@ -13,6 +13,7 @@ import {
 import { useStore } from '../store';
 import { baseName, formatBytes, formatCount, formatNumber, isWithin, sizeOf } from '../utils';
 import type { SizeBasis } from '../types';
+import { DeleteButton } from './DeleteButton';
 
 type Row =
   | { kind: 'folder'; path: string; bytes: number; fileCount: number; measured: boolean }
@@ -159,61 +160,64 @@ function EntryRow({
   const isFolder = row.kind === 'folder';
 
   return (
-    <button
-      onClick={() => (isFolder ? onDrill(row.path) : onReveal(row.path))}
-      title={isFolder ? `Open ${row.path}` : `Show ${row.path} in Explorer`}
-      className="group flex w-full items-center gap-3 px-5 py-2 text-left transition-colors hover:bg-raised"
-    >
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-raised transition-colors group-hover:bg-baseline">
-        {isFolder ? (
-          <Folder className="h-3.5 w-3.5 text-ink-secondary" />
-        ) : (
-          <FileIcon className="h-3.5 w-3.5 text-ink-muted" />
-        )}
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-sm">{baseName(row.path)}</span>
-          {isFolder && (
-            <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100" />
+    <div className="group flex w-full items-center gap-3 px-5 py-2 transition-colors hover:bg-raised">
+      <button
+        onClick={() => (isFolder ? onDrill(row.path) : onReveal(row.path))}
+        title={isFolder ? `Open ${row.path}` : `Show ${row.path} in Explorer`}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+      >
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-raised transition-colors group-hover:bg-baseline">
+          {isFolder ? (
+            <Folder className="h-3.5 w-3.5 text-ink-secondary" />
+          ) : (
+            <FileIcon className="h-3.5 w-3.5 text-ink-muted" />
           )}
         </div>
-        <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-raised">
-          {row.measured && (
-            <div
-              className="h-full rounded-full"
-              style={{
-                width: `${max > 0 ? (row.bytes / max) * 100 : 0}%`,
-                backgroundColor: isFolder ? 'var(--color-accent)' : 'var(--color-baseline)',
-              }}
-            />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm">{baseName(row.path)}</span>
+            {isFolder && (
+              <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100" />
+            )}
+          </div>
+          <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-raised">
+            {row.measured && (
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${max > 0 ? (row.bytes / max) * 100 : 0}%`,
+                  backgroundColor: isFolder ? 'var(--color-accent)' : 'var(--color-baseline)',
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        <div className="shrink-0 text-right">
+          {row.measured ? (
+            <>
+              <div className="text-sm font-medium tabular-nums">{formatBytes(row.bytes)}</div>
+              <div className="text-xs text-ink-muted tabular-nums">
+                {isFolder
+                  ? formatCount(row.fileCount, 'file')
+                  : sizeBasis === 'allocated'
+                    ? 'on disk'
+                    : 'file size'}
+              </div>
+            </>
+          ) : (
+            // Never a number here: this folder was not part of the scan, and "0 B"
+            // would be a measurement Topiary never made.
+            <>
+              <div className="text-sm text-ink-muted">—</div>
+              <div className="text-xs text-ink-muted">not scanned</div>
+            </>
           )}
         </div>
-      </div>
-
-      <div className="shrink-0 text-right">
-        {row.measured ? (
-          <>
-            <div className="text-sm font-medium tabular-nums">{formatBytes(row.bytes)}</div>
-            <div className="text-xs text-ink-muted tabular-nums">
-              {isFolder
-                ? formatCount(row.fileCount, 'file')
-                : sizeBasis === 'allocated'
-                  ? 'on disk'
-                  : 'file size'}
-            </div>
-          </>
-        ) : (
-          // Never a number here: this folder was not part of the scan, and "0 B"
-          // would be a measurement Topiary never made.
-          <>
-            <div className="text-sm text-ink-muted">—</div>
-            <div className="text-xs text-ink-muted">not scanned</div>
-          </>
-        )}
-      </div>
-    </button>
+      </button>
+      <DeleteButton path={row.path} />
+    </div>
   );
 }
 

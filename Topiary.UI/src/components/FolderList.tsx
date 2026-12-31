@@ -1,6 +1,7 @@
 import { ChevronRight, FolderOpen } from 'lucide-react';
 import { useStore } from '../store';
 import { baseName, formatBytes, formatCount, sizeOf } from '../utils';
+import { DeleteButton } from './DeleteButton';
 
 /**
  * Largest folders (recursive sizes). Clicking a row drills into it rather than
@@ -66,14 +67,17 @@ export function FolderList() {
                 <div className="text-xs text-ink-muted tabular-nums">{formatCount(folder.fileCount, 'file')}</div>
               </div>
 
-              <button
-                onClick={() => openPath(folder.path)}
-                aria-label={`Show ${folder.path} in Explorer`}
-                title="Show in Explorer"
-                className="shrink-0 rounded-md p-1.5 text-ink-muted opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0">
+                <button
+                  onClick={() => openPath(folder.path)}
+                  aria-label={`Show ${folder.path} in Explorer`}
+                  title="Show in Explorer"
+                  className="shrink-0 rounded-md p-1.5 text-ink-muted opacity-0 transition hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+                <DeleteButton path={folder.path} />
+              </div>
             </div>
           );
         })}

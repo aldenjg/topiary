@@ -41,6 +41,34 @@ public class MessageContractTests
     }
 
     [Fact]
+    public void ConfirmRecycle_CannotNameAPath()
+    {
+        // The page confirms something the host already checked. A path smuggled into
+        // the confirmation has nowhere to land.
+        const string json = """{ "type": "ConfirmRecycle", "requestId": "r1", "path": "C:\\Windows" }""";
+
+        var confirm = Assert.IsType<ConfirmRecycleMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Equal("r1", confirm.requestId);
+        Assert.Single(typeof(ConfirmRecycleMessage).GetConstructors()[0].GetParameters());
+    }
+
+    [Fact]
+    public void RecyclePrepared_CarriesWhatTheConfirmationShows()
+    {
+        var json = JsonSerializer.Serialize<ToWebMessage>(
+            new RecyclePreparedMessage("r1", @"C:\a", true, 10, 4096, 3, null, null), Options);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal("RecyclePrepared", root.GetProperty("type").GetString());
+        Assert.True(root.GetProperty("isDirectory").GetBoolean());
+        Assert.Equal(4096, root.GetProperty("allocatedBytes").GetInt64());
+        Assert.Equal(3, root.GetProperty("fileCount").GetInt64());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("refusal").ValueKind);
+    }
+
+    [Fact]
     public void SetApiKey_DeserializesFromWebPayload()
     {
         const string json = """{ "type": "SetApiKey", "apiKey": "sk-abc" }""";

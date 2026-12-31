@@ -24,6 +24,10 @@ namespace Topiary.Desktop;
 [JsonDerivedType(typeof(BrowseForFolderMessage), "BrowseForFolder")]
 [JsonDerivedType(typeof(GetAppInfoMessage), "GetAppInfo")]
 [JsonDerivedType(typeof(ExportDiagnosticsMessage), "ExportDiagnostics")]
+[JsonDerivedType(typeof(PrepareRecycleMessage), "PrepareRecycle")]
+[JsonDerivedType(typeof(ConfirmRecycleMessage), "ConfirmRecycle")]
+[JsonDerivedType(typeof(CancelRecycleMessage), "CancelRecycle")]
+[JsonDerivedType(typeof(OpenRecycleBinMessage), "OpenRecycleBin")]
 public abstract record FromWebMessage;
 
 /// <summary>
@@ -45,6 +49,16 @@ public sealed record BrowseForFolderMessage : FromWebMessage;
 public sealed record GetAppInfoMessage : FromWebMessage;
 public sealed record ExportDiagnosticsMessage : FromWebMessage;
 
+/// <summary>Asks what deleting this would involve. Deletes nothing.</summary>
+public sealed record PrepareRecycleMessage(string path, string scanId, string requestId) : FromWebMessage;
+/// <summary>
+/// Carries no path on purpose. It can only confirm what the host has already
+/// checked, measured and described to the user under this request id.
+/// </summary>
+public sealed record ConfirmRecycleMessage(string requestId) : FromWebMessage;
+public sealed record CancelRecycleMessage(string requestId) : FromWebMessage;
+public sealed record OpenRecycleBinMessage : FromWebMessage;
+
 // ---------------------------------------------------------------------------
 // Messages from C# to Web
 // ---------------------------------------------------------------------------
@@ -64,6 +78,8 @@ public sealed record ExportDiagnosticsMessage : FromWebMessage;
 [JsonDerivedType(typeof(FolderPickedMessage), "FolderPicked")]
 [JsonDerivedType(typeof(AppInfoMessage), "AppInfo")]
 [JsonDerivedType(typeof(DiagnosticsExportedMessage), "DiagnosticsExported")]
+[JsonDerivedType(typeof(RecyclePreparedMessage), "RecyclePrepared")]
+[JsonDerivedType(typeof(RecycleFinishedMessage), "RecycleFinished")]
 public abstract record ToWebMessage;
 
 public sealed record ScanStartedMessage(string scanId, string path, string engine, string engineDetail) : ToWebMessage;
@@ -125,6 +141,23 @@ public sealed record AppInfoMessage(
     string webView2Version) : ToWebMessage;
 
 public sealed record DiagnosticsExportedMessage(string? path, string? error) : ToWebMessage;
+
+/// <summary>
+/// What the user is about to be asked to confirm, measured now rather than taken
+/// from the scan. With <paramref name="refusal"/> set there is nothing to confirm.
+/// </summary>
+public sealed record RecyclePreparedMessage(
+    string requestId,
+    string path,
+    bool isDirectory,
+    long bytes,
+    long allocatedBytes,
+    long fileCount,
+    string? warning,
+    string? refusal) : ToWebMessage;
+
+/// <summary><paramref name="error"/> is null only when the item is known to be in the bin.</summary>
+public sealed record RecycleFinishedMessage(string requestId, string path, string? error) : ToWebMessage;
 
 // ---------------------------------------------------------------------------
 // DTOs for serialization

@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private ScanSession? _activeScan;
 
     private AiRequest? _activeAiRequest;
+    private RecycleRequest? _recycleRequest;
     private bool _uiConnected;
 
     public MainWindow()
@@ -263,6 +264,18 @@ public partial class MainWindow : Window
             case ExportDiagnosticsMessage:
                 await ExportDiagnostics();
                 break;
+            case PrepareRecycleMessage prepare:
+                await PrepareRecycle(prepare.scanId, prepare.requestId, prepare.path);
+                break;
+            case ConfirmRecycleMessage confirm:
+                await ConfirmRecycle(confirm.requestId);
+                break;
+            case CancelRecycleMessage cancelRecycle:
+                CancelRecycle(cancelRecycle.requestId);
+                break;
+            case OpenRecycleBinMessage:
+                RecycleBin.Open();
+                break;
         }
     }
 
@@ -284,6 +297,7 @@ public partial class MainWindow : Window
 
         CancelScan(null);       // stop whatever was running
         CancelAiRequest();      // and any suggestion still in flight for it
+        CancelRecycle(null);    // and any deletion not yet confirmed
 
         var session = new ScanSession(path);
         _activeScan = session;
@@ -472,6 +486,108 @@ public partial class MainWindow : Window
             listing.DirectFileBytes,
             listing.TruncatedEntries,
             listing.Error));
+    }
+
+    // -----------------------------------------------------------------
+    // Moving things to the Recycle Bin
+    // -----------------------------------------------------------------
+
+    private async Task PrepareRecycle(string scanId, string requestId, string path)
+    {
+        CancelRecycle(null);
+
+        var session = _activeScan;
+        if (session is null || session.Index is null ||
+            !string.Equals(scanId, session.Id, StringComparison.Ordinal))
+        {
+            await PostRefusal("Wait for the scan to finish before deleting anything.");
+            return;
+        }
+
+        if (ElevatedScan.IsCurrentProcessElevated())
+        {
+            // Windows' own permission checks are part of what makes this safe, and
+            // an administrator's window has none.
+            await PostRefusal(
+                "Topiary is running as administrator, where Windows would not stop a dangerous deletion. " +
+                "Close it and open it normally to delete things.");
+            return;
+        }
+
+        var request = new RecycleRequest(requestId, session.Path);
+        _recycleRequest = request;
+
+        try
+        {
+            var candidate = await Task.Run(() => RecycleBin.PrepareAsync(
+                path, session.Path, request.Locations, request.Cancellation.Token));
+            if (!ReferenceEquals(_recycleRequest, request))
+                return;
+
+            request.Candidate = candidate;
+            await PostWebMessage(new RecyclePreparedMessage(
+                requestId, candidate.Path, candidate.IsDirectory, candidate.Bytes, candidate.AllocatedBytes,
+                candidate.FileCount, candidate.Warning, null));
+        }
+        catch (OperationCanceledException)
+        {
+            // The dialog was closed while the folder was being measured.
+        }
+        catch (Exception ex)
+        {
+            if (ex is not RecycleRefusedException)
+                Diagnostics.Log.Error("Could not prepare a deletion", ex);
+            if (!ReferenceEquals(_recycleRequest, request))
+                return;
+            _recycleRequest = null;
+            await PostRefusal(ex is RecycleRefusedException
+                ? ex.Message
+                : $"Topiary could not check this item, so it will not delete it. {ex.Message}");
+        }
+
+        Task PostRefusal(string reason) =>
+            PostWebMessage(new RecyclePreparedMessage(requestId, path, false, 0, 0, 0, null, reason));
+    }
+
+    private async Task ConfirmRecycle(string requestId)
+    {
+        var request = _recycleRequest;
+        if (request?.Candidate is not { } candidate ||
+            !string.Equals(requestId, request.Id, StringComparison.Ordinal))
+        {
+            Diagnostics.Log.Warn("Ignored a confirmation for a deletion that was not on offer.");
+            return;
+        }
+
+        _recycleRequest = null; // one confirmation, one deletion
+
+        string? error = null;
+        try
+        {
+            var owner = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            await RecycleBin.RecycleAsync(candidate, request.ScanRoot, request.Locations, owner);
+        }
+        catch (RecycleRefusedException ex)
+        {
+            error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Error("Moving an item to the Recycle Bin failed", ex);
+            error = ex.Message;
+        }
+
+        await PostWebMessage(new RecycleFinishedMessage(requestId, candidate.Path, error));
+    }
+
+    /// <summary>Forgets an unconfirmed deletion. Null cancels whichever is pending.</summary>
+    private void CancelRecycle(string? requestId)
+    {
+        var request = _recycleRequest;
+        if (request is null || (requestId is not null && !string.Equals(requestId, request.Id, StringComparison.Ordinal)))
+            return;
+        _recycleRequest = null;
+        request.Cancellation.Cancel();
     }
 
     // -----------------------------------------------------------------
@@ -821,6 +937,7 @@ public partial class MainWindow : Window
     {
         CancelScan(null);
         CancelAiRequest();
+        CancelRecycle(null);
         _progressTimer.Dispose();
         base.OnClosed(e);
     }
@@ -880,6 +997,18 @@ public partial class MainWindow : Window
             if (batch.ByExtensionTopN.Count > 0) ByExtension = batch.ByExtensionTopN;
             if (batch.Index is not null) Index = batch.Index;
         }
+    }
+
+    /// <summary>One item the user has been asked about, and has not yet confirmed.</summary>
+    private sealed class RecycleRequest(string id, string scanRoot)
+    {
+        public string Id { get; } = id;
+        public string ScanRoot { get; } = scanRoot;
+        public ProtectedLocations Locations { get; } = ProtectedLocations.ForThisMachine();
+        public CancellationTokenSource Cancellation { get; } = new();
+
+        /// <summary>Set once the item has been checked and measured; nothing can be confirmed before that.</summary>
+        public RecycleCandidate? Candidate { get; set; }
     }
 
     /// <summary>One AI request's identity and cancellation.</summary>

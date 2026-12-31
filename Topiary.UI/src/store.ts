@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import type { DirectoryView, ScanState, SizeBasis, ToWebMessage } from './types';
-import { addMessageListener, hasBridge, postMessage } from './utils';
+import type { DirectoryView, RecycleItem, ScanState, SizeBasis, ToWebMessage } from './types';
+import { addMessageListener, hasBridge, isWithin, parentPath, postMessage } from './utils';
 
 interface AppStore extends ScanState {
   // Actions
@@ -22,6 +22,10 @@ interface AppStore extends ScanState {
   setApiKey: (apiKey: string) => void;
   clearApiKey: () => void;
   exportDiagnostics: () => void;
+  requestRecycle: (path: string) => void;
+  confirmRecycle: () => void;
+  dismissRecycle: () => void;
+  openRecycleBin: () => void;
 
   // Internal update method
   handleMessage: (message: ToWebMessage) => void;
@@ -80,6 +84,8 @@ export const useStore = create<AppStore>((set, get) => ({
   hasApiKey: null,
   apiKeySource: null,
   diagnosticsPath: null,
+  recycle: null,
+  recycled: [],
 
   // Actions
   startScan: (path: string, excludes: string[] = []) => {
@@ -112,6 +118,8 @@ export const useStore = create<AppStore>((set, get) => ({
       aiStatus: 'idle',
       aiError: null,
       aiPreview: null,
+      recycle: null,
+      recycled: [],
     });
 
     postMessage({ type: 'StartScan', path, excludes });
@@ -194,6 +202,8 @@ export const useStore = create<AppStore>((set, get) => ({
       aiStatus: 'idle',
       aiError: null,
       aiPreview: null,
+      recycle: null,
+      recycled: [],
       progress: { ...emptyProgress },
     });
     postMessage({ type: 'GetDrives' }); // refresh free-space numbers
@@ -232,6 +242,44 @@ export const useStore = create<AppStore>((set, get) => ({
     set({ diagnosticsPath: null });
     postMessage({ type: 'ExportDiagnostics' });
   },
+
+  requestRecycle: (path: string) => {
+    const { scanId, hasResults, isScanning, recycle } = get();
+    if (!scanId || !hasResults || isScanning || recycle) return;
+
+    const requestId = newRequestId();
+    set({ recycle: { requestId, path, phase: 'checking', item: null, message: null } });
+
+    if (!hasBridge()) {
+      get().handleMessage({ type: 'RecyclePrepared', requestId, path, ...demoRecycle(path, get()) });
+      return;
+    }
+    postMessage({ type: 'PrepareRecycle', path, scanId, requestId });
+  },
+
+  confirmRecycle: () => {
+    const { recycle } = get();
+    if (recycle?.phase !== 'confirm') return;
+
+    set({ recycle: { ...recycle, phase: 'moving' } });
+    if (!hasBridge()) {
+      get().handleMessage({ type: 'RecycleFinished', requestId: recycle.requestId, path: recycle.path, error: null });
+      return;
+    }
+    postMessage({ type: 'ConfirmRecycle', requestId: recycle.requestId });
+  },
+
+  dismissRecycle: () => {
+    const { recycle } = get();
+    // Once confirmed it is happening; the dialog stays to say how it went.
+    if (!recycle || recycle.phase === 'moving') return;
+    set({ recycle: null });
+    if (recycle.phase === 'checking' || recycle.phase === 'confirm') {
+      postMessage({ type: 'CancelRecycle', requestId: recycle.requestId });
+    }
+  },
+
+  openRecycleBin: () => postMessage({ type: 'OpenRecycleBin' }),
 
   // Message handler
   handleMessage: (message: ToWebMessage) => {
@@ -373,6 +421,44 @@ export const useStore = create<AppStore>((set, get) => ({
           error: message.error ? `Could not export diagnostics: ${message.error}` : state.error,
         });
         break;
+
+      case 'RecyclePrepared': {
+        const { recycle } = state;
+        if (recycle?.requestId !== message.requestId || recycle.phase !== 'checking') return;
+        const { isDirectory, bytes, allocatedBytes, fileCount, warning } = message;
+        set({
+          recycle: message.refusal
+            ? { ...recycle, phase: 'refused', message: message.refusal }
+            : { ...recycle, phase: 'confirm', item: { isDirectory, bytes, allocatedBytes, fileCount, warning } },
+        });
+        break;
+      }
+
+      case 'RecycleFinished': {
+        const { recycle, explorer } = state;
+        if (recycle?.requestId !== message.requestId) return;
+        if (message.error) {
+          set({ recycle: { ...recycle, phase: 'failed', message: message.error } });
+          break;
+        }
+
+        const gone = (item: { path: string }) => isWithin(item.path, message.path);
+        set({
+          recycle: null,
+          recycled: [...state.recycled, message.path],
+          topFolders: state.topFolders.filter((f) => !gone(f)),
+          largestFiles: state.largestFiles.filter((f) => !gone(f)),
+        });
+
+        if (explorer) {
+          const parent = parentPath(message.path);
+          const above = /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent;
+          // Standing in a folder that has gone: step up. Looking at its parent: refresh.
+          const isParent = isWithin(explorer.path, above) && isWithin(above, explorer.path);
+          if (gone(explorer) || isParent) get().drillDown(above);
+        }
+        break;
+      }
     }
   },
 }));
@@ -404,6 +490,27 @@ function demoListing(path: string, state: ScanState): DirectoryView {
     error:
       folders.length === 0 && files.length === 0 ? 'The sample data does not go any deeper here.' : null,
     loading: false,
+  };
+}
+
+/**
+ * What the desktop app would answer, near enough to preview the dialog. The real
+ * rules are RecycleGuard's, in the host, and only the host can delete anything.
+ */
+function demoRecycle(path: string, state: ScanState): RecycleItem & { refusal: string | null } {
+  const folder = state.topFolders.find((f) => f.path === path);
+  const file = state.largestFiles.find((f) => f.path === path);
+  const isProtected =
+    /^C:\\(Windows|Program|[^\\]+\.sys$)/i.test(path) ||
+    /^C:\\Users\\you\\(AppData\\(Local|Roaming)|Videos|Documents|Downloads|Pictures)$/i.test(path);
+
+  return {
+    isDirectory: Boolean(folder),
+    bytes: folder?.bytes ?? file?.bytes ?? 0,
+    allocatedBytes: folder?.allocatedBytes ?? file?.allocatedBytes ?? 0,
+    fileCount: folder?.fileCount ?? 1,
+    warning: null,
+    refusal: isProtected ? 'Windows or installed apps depend on this, so Topiary leaves it alone.' : null,
   };
 }
 

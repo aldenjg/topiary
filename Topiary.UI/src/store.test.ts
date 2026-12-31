@@ -533,3 +533,146 @@ describe('size basis', () => {
     expect(useStore.getState().sizeBasis).toBe('logical');
   });
 });
+
+describe('moving something to the Recycle Bin', () => {
+  const file = 'C:\\Users\\you\\Videos\\trip.mp4';
+
+  function finishScan(paths: string[]) {
+    beginScan('scan-a');
+    const item = (path: string) => ({ path, bytes: 5, allocatedBytes: 5 });
+    bridge.receive({
+      ...batch('scan-a', 5),
+      topFolders: paths.map((path) => ({ ...item(path), fileCount: 1, measured: true })),
+      largestFiles: paths.map(item),
+    } as ToWebMessage);
+    bridge.receive({ type: 'ScanComplete', scanId: 'scan-a', elapsedMs: 10, coverage });
+  }
+
+  function prepared(refusal: string | null = null): ToWebMessage {
+    return {
+      type: 'RecyclePrepared',
+      requestId: useStore.getState().recycle!.requestId,
+      path: useStore.getState().recycle!.path,
+      isDirectory: false,
+      bytes: 5,
+      allocatedBytes: 5,
+      fileCount: 1,
+      warning: null,
+      refusal,
+    };
+  }
+
+  function recycle(path: string, error: string | null = null) {
+    useStore.getState().requestRecycle(path);
+    bridge.receive(prepared());
+    const { requestId } = useStore.getState().recycle!;
+    useStore.getState().confirmRecycle();
+    bridge.receive({ type: 'RecycleFinished', requestId, path, error });
+  }
+
+  const sentTypes = () => bridge.sent.map((m) => m.type);
+
+  it('is not offered while a scan is running', () => {
+    beginScan('scan-a');
+    useStore.getState().requestRecycle(file);
+
+    expect(useStore.getState().recycle).toBeNull();
+    expect(sentTypes()).not.toContain('PrepareRecycle');
+  });
+
+  it('confirms nothing until the host has described the item', () => {
+    finishScan([file]);
+    useStore.getState().requestRecycle(file);
+    useStore.getState().confirmRecycle();
+    expect(sentTypes()).not.toContain('ConfirmRecycle');
+
+    bridge.receive(prepared());
+    useStore.getState().confirmRecycle();
+    useStore.getState().confirmRecycle(); // a double click is one deletion
+    expect(sentTypes().filter((t) => t === 'ConfirmRecycle')).toHaveLength(1);
+  });
+
+  it('has nothing to confirm after a refusal', () => {
+    finishScan([file]);
+    useStore.getState().requestRecycle(file);
+    bridge.receive(prepared('Windows needs this.'));
+    useStore.getState().confirmRecycle();
+
+    expect(useStore.getState().recycle).toMatchObject({ phase: 'refused', message: 'Windows needs this.' });
+    expect(sentTypes()).not.toContain('ConfirmRecycle');
+  });
+
+  it('ignores an answer that arrives after the dialog was closed', () => {
+    finishScan([file]);
+    useStore.getState().requestRecycle(file);
+    const late = prepared();
+    useStore.getState().dismissRecycle();
+    bridge.receive(late);
+
+    expect(useStore.getState().recycle).toBeNull();
+    expect(sentTypes()).toContain('CancelRecycle');
+  });
+
+  it('cannot be dismissed once it is happening', () => {
+    finishScan([file]);
+    useStore.getState().requestRecycle(file);
+    bridge.receive(prepared());
+    useStore.getState().confirmRecycle();
+    useStore.getState().dismissRecycle();
+
+    expect(useStore.getState().recycle?.phase).toBe('moving');
+  });
+
+  it('removes a recycled folder and its contents from the lists, and nothing else', () => {
+    finishScan(['C:\\Games', 'C:\\Games\\save.dat', 'C:\\Games2']);
+    recycle('C:\\Games');
+
+    const state = useStore.getState();
+    expect(state.recycle).toBeNull();
+    expect(state.recycled).toEqual(['C:\\Games']);
+    expect(state.topFolders.map((f) => f.path)).toEqual(['C:\\Games2']);
+    expect(state.largestFiles.map((f) => f.path)).toEqual(['C:\\Games2']);
+  });
+
+  it('keeps everything listed when the move fails', () => {
+    finishScan([file]);
+    recycle(file, 'An app is using this.');
+
+    const state = useStore.getState();
+    expect(state.recycle).toMatchObject({ phase: 'failed', message: 'An app is using this.' });
+    expect(state.recycled).toEqual([]);
+    expect(state.largestFiles).toHaveLength(1);
+  });
+
+  it.each([
+    ['refreshes the folder it was in', 'C:\\Users\\you\\Videos', 'C:\\Users\\you\\Videos'],
+    ['steps out of a folder that has gone', `${file}\\inner`, 'C:\\Users\\you\\Videos'],
+    ['leaves an unrelated folder alone', 'C:\\Users\\you\\Videos\\2024', null],
+  ])('%s', (_name, open, expected) => {
+    finishScan([file]);
+    useStore.getState().drillDown(open);
+    bridge.receive(listing('scan-a', lastDrillRequestId(), open));
+    bridge.sent.length = 0;
+    recycle(file);
+
+    const drill = bridge.sent.find((m) => m.type === 'DrillDown');
+    expect(drill?.type === 'DrillDown' ? drill.path : null).toBe(expected);
+  });
+
+  it('asks for the drive root, not the current directory on it', () => {
+    finishScan(['C:\\Games']);
+    useStore.getState().drillDown('C:\\');
+    bridge.receive(listing('scan-a', lastDrillRequestId(), 'C:\\'));
+    recycle('C:\\Games');
+
+    expect(bridge.sent.at(-1)).toMatchObject({ type: 'DrillDown', path: 'C:\\' });
+  });
+
+  it('forgets what was recycled once a new scan starts', () => {
+    finishScan([file]);
+    recycle(file);
+    useStore.getState().startScan('C:\\');
+
+    expect(useStore.getState().recycled).toEqual([]);
+  });
+});

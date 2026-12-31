@@ -14,7 +14,12 @@ export type FromWebMessage =
   | { type: "GetApiKeyStatus" }
   | { type: "BrowseForFolder" }
   | { type: "GetAppInfo" }
-  | { type: "ExportDiagnostics" };
+  | { type: "ExportDiagnostics" }
+  | { type: "PrepareRecycle"; path: string; scanId: string; requestId: string }
+  /** No path: it can only confirm what the host already checked under this id. */
+  | { type: "ConfirmRecycle"; requestId: string }
+  | { type: "CancelRecycle"; requestId: string }
+  | { type: "OpenRecycleBin" };
 
 export type ToWebMessage =
   | { type: "ScanStarted"; scanId: string; path: string; engine: string; engineDetail: string }
@@ -70,7 +75,9 @@ export type ToWebMessage =
   | { type: "ApiKeyStatus"; hasKey: boolean; source: ApiKeySource }
   | { type: "FolderPicked"; path: string | null }
   | { type: "AppInfo"; version: string; isElevated: boolean; webView2Version: string }
-  | { type: "DiagnosticsExported"; path: string | null; error: string | null };
+  | { type: "DiagnosticsExported"; path: string | null; error: string | null }
+  | ({ type: "RecyclePrepared"; requestId: string; path: string; refusal: string | null } & RecycleItem)
+  | { type: "RecycleFinished"; requestId: string; path: string; error: string | null };
 
 /**
  * Which number the UI treats as "the size".
@@ -185,6 +192,25 @@ export interface AIPreview {
   payload: string;
 }
 
+/** What a deletion would involve, measured when it was asked about. */
+export interface RecycleItem {
+  isDirectory: boolean;
+  bytes: number;
+  allocatedBytes: number;
+  fileCount: number;
+  warning: string | null;
+}
+
+/** One deletion, from asking about it to its outcome. */
+export interface RecycleState {
+  requestId: string;
+  path: string;
+  /** `refused`: Topiary would not try. `failed`: it tried, and the item is not in the bin. */
+  phase: "checking" | "confirm" | "moving" | "refused" | "failed";
+  item: RecycleItem | null;
+  message: string | null;
+}
+
 export interface ScanState {
   appInfo: AppInfo | null;
   /** Identifies the active scan. Messages for any other scan are discarded. */
@@ -220,4 +246,7 @@ export interface ScanState {
   /** Source of the active key; null until reported. */
   apiKeySource: ApiKeySource | null;
   diagnosticsPath: string | null;
+  recycle: RecycleState | null;
+  /** Paths moved to the Recycle Bin since this scan. The scan's totals still include them. */
+  recycled: string[];
 }

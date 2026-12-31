@@ -20,6 +20,8 @@ import { TypeList } from './TypeList';
 import { StatTiles } from './StatTiles';
 import { AIInsights } from './AIInsights';
 import { SettingsDialog } from './SettingsDialog';
+import { RecycleDialog } from './RecycleDialog';
+import { RecycledNotice } from './RecycledNotice';
 
 export function Dashboard() {
   const {
@@ -77,6 +79,7 @@ export function Dashboard() {
       </header>
 
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <RecycleDialog />
 
       <main className="mx-auto max-w-5xl space-y-4 px-6 pb-16">
         {error && (
@@ -95,6 +98,7 @@ export function Dashboard() {
 
         {showResults ? (
           <>
+            <RecycledNotice />
             <StorageOverview />
             {explorer && <FolderExplorer />}
             <div className="grid gap-4 lg:grid-cols-2">
