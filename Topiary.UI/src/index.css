@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 /* Neutral greys, one accent. Category colours appear only where they mean a category. */
-@theme {
+/* static: the treemap reads these from script, where Tailwind cannot see them used. */
+@theme static {
   --color-plane: #1c1c1c;          /* tables and page */
   --color-surface: #262626;        /* toolbar, headers, dialogs */
   --color-raised: #323232;         /* hovered controls */
@@ -21,14 +22,21 @@
   --color-folder: #d9ae55;
   --color-share: #3f6f9c;          /* the bars behind percentages */
 
-  /* Category slots (validated dark categorical palette, fixed order) */
+  --color-tile-folder: #262626;    /* treemap folder frames, outermost and... */
+  --color-tile-folder-in: #303030; /* ...every second one inside it */
+  --color-tile-rest: #3a3a3a;      /* treemap: items too small to draw */
+
+  /*
+   * Categories. Any two can touch in the treemap, so these were chosen with every
+   * pair compared, in normal vision and simulated red-green colour blindness.
+   */
   --color-cat-apps: #3987e5;
-  --color-cat-video: #199e70;
-  --color-cat-photos: #c98500;
-  --color-cat-audio: #008300;
-  --color-cat-docs: #9085e9;
-  --color-cat-code: #e66767;
-  --color-cat-archives: #d55181;
+  --color-cat-video: #7137b6;
+  --color-cat-photos: #c64cae;
+  --color-cat-audio: #b00921;
+  --color-cat-docs: #42b2ae;
+  --color-cat-code: #189f28;
+  --color-cat-archives: #f2716c;
   --color-cat-other: #6b6b6b;
 
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;

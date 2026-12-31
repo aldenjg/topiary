@@ -1,4 +1,6 @@
-﻿using System.Text.Json.Serialization;
+﻿using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using Topiary.Engine;
 
 namespace Topiary.Desktop;
 
@@ -15,6 +17,7 @@ namespace Topiary.Desktop;
 [JsonDerivedType(typeof(CancelScanMessage), "CancelScan")]
 [JsonDerivedType(typeof(OpenPathMessage), "OpenPath")]
 [JsonDerivedType(typeof(DrillDownMessage), "DrillDown")]
+[JsonDerivedType(typeof(GetTreemapMessage), "GetTreemap")]
 [JsonDerivedType(typeof(GetDrivesMessage), "GetDrives")]
 [JsonDerivedType(typeof(GenerateAIInsightsMessage), "GenerateAIInsights")]
 [JsonDerivedType(typeof(GetAIPreviewMessage), "GetAIPreview")]
@@ -39,6 +42,7 @@ public sealed record StartScanMessage(string path, string[] excludes) : FromWebM
 public sealed record CancelScanMessage(string? scanId = null) : FromWebMessage;
 public sealed record OpenPathMessage(string path) : FromWebMessage;
 public sealed record DrillDownMessage(string path, string? scanId = null, string? requestId = null) : FromWebMessage;
+public sealed record GetTreemapMessage(string scanId, string requestId) : FromWebMessage;
 public sealed record GetDrivesMessage : FromWebMessage;
 public sealed record GenerateAIInsightsMessage(string? scanId = null, string? requestId = null) : FromWebMessage;
 public sealed record GetAIPreviewMessage(string? scanId = null) : FromWebMessage;
@@ -71,6 +75,7 @@ public sealed record OpenRecycleBinMessage : FromWebMessage;
 [JsonDerivedType(typeof(ScanErrorMessage), "ScanError")]
 [JsonDerivedType(typeof(DrivesMessage), "Drives")]
 [JsonDerivedType(typeof(DirectoryListingMessage), "DirectoryListing")]
+[JsonDerivedType(typeof(TreemapMessage), "Treemap")]
 [JsonDerivedType(typeof(AIInsightsMessage), "AIInsights")]
 [JsonDerivedType(typeof(AIPreviewMessage), "AIPreview")]
 [JsonDerivedType(typeof(AIConsentStatusMessage), "AIConsentStatus")]
@@ -121,6 +126,35 @@ public sealed record DirectoryListingMessage(
     long truncatedEntries,
     string? error) : ToWebMessage;
 
+/// <summary>
+/// The areas of the treemap, each after the folder that holds it. A flat list,
+/// because a nested one would hit the serializer's depth limit on deep folders.
+/// </summary>
+public sealed record TreemapMessage(string scanId, string requestId, TreemapNodeDto[] nodes) : ToWebMessage
+{
+    public static TreemapNodeDto[] Flatten(TreemapNode? root)
+    {
+        var nodes = new List<TreemapNodeDto>();
+        if (root is not null)
+            Add(root, -1);
+        return nodes.ToArray();
+
+        void Add(TreemapNode node, int parent)
+        {
+            var index = nodes.Count;
+            var kind = node.Kind switch
+            {
+                TreemapKind.Folder => "folder",
+                TreemapKind.File => "file",
+                _ => "group",
+            };
+            nodes.Add(new TreemapNodeDto(parent, kind, node.Name, node.Bytes, node.AllocatedBytes, node.FileCount));
+            foreach (var child in node.Children)
+                Add(child, index);
+        }
+    }
+}
+
 public sealed record AIInsightsMessage(
     string status,
     AIInsightDto[] insights,
@@ -169,6 +203,11 @@ public sealed record DriveDto(string Root, string Label, long TotalBytes, long F
 /// the UI can say "not scanned" instead of showing a misleading zero.
 /// </summary>
 public sealed record FolderStatDto(string Path, long Bytes, long AllocatedBytes, long FileCount, bool Measured);
+/// <summary>
+/// <paramref name="Parent"/> is an index into the same list, -1 for the root.
+/// <paramref name="Name"/> is one path segment, or an extension for a "group".
+/// </summary>
+public sealed record TreemapNodeDto(int Parent, string Kind, string Name, long Bytes, long AllocatedBytes, long FileCount);
 public sealed record ExtStatDto(string Extension, long Bytes, long AllocatedBytes, long FileCount);
 public sealed record FileStatDto(string Path, long Bytes, long AllocatedBytes);
 

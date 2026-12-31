@@ -227,12 +227,46 @@ describe('messages are scoped to the active scan', () => {
   });
 });
 
+describe('the treemap', () => {
+  const requests = () => bridge.sent.filter((m) => m.type === 'GetTreemap');
+  const nodes = [{ parent: -1, kind: 'folder' as const, name: 'C:\\', bytes: 1, allocatedBytes: 1, fileCount: 1 }];
+
+  it('is asked for once, when the scan finishes, and cleared by the next one', () => {
+    finishScanOf('scan-a');
+    const [request] = requests();
+    expect(requests()).toHaveLength(1);
+    expect(request).toMatchObject({ scanId: 'scan-a' });
+
+    bridge.receive({ type: 'Treemap', scanId: 'scan-a', requestId: request.requestId, nodes });
+    expect(useStore.getState().treemap).toEqual(nodes);
+
+    beginScan('scan-b');
+    expect(useStore.getState().treemap).toBeNull();
+  });
+
+  it('ignores an answer it is not waiting for', () => {
+    finishScanOf('scan-a');
+    bridge.receive({ type: 'Treemap', scanId: 'scan-a', requestId: 'someone-else', nodes });
+
+    expect(useStore.getState().treemap).toBeNull();
+  });
+
+  it('costs nothing while hidden, and is fetched when shown', () => {
+    useStore.getState().showTreemap(false);
+    finishScanOf('scan-a');
+    expect(requests()).toHaveLength(0);
+
+    useStore.getState().showTreemap(true);
+    expect(requests()).toHaveLength(1);
+  });
+});
+
 describe('the folder tree', () => {
   it('opens the scanned folder as soon as the scan finishes', () => {
     beginScan('scan-a');
     bridge.receive({ type: 'ScanComplete', scanId: 'scan-a', elapsedMs: 10, coverage });
 
-    expect(bridge.sent.at(-1)).toMatchObject({ type: 'DrillDown', path: 'C:\\', scanId: 'scan-a' });
+    expect(bridge.sent).toContainEqual(expect.objectContaining({ type: 'DrillDown', path: 'C:\\', scanId: 'scan-a' }));
     expect(treeOf('C:\\').loading).toBe(true);
     expect(useStore.getState().selection.folders).toBe('C:\\');
   });

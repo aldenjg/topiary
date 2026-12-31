@@ -148,6 +148,8 @@ describe('the sample data', () => {
     const [root, ...children] = buildTreeRows({ ...demo, sizeBasis: 'allocated' }, bySize);
 
     expect(children.reduce((sum, r) => sum + r.allocatedBytes, 0)).toBe(root.allocatedBytes);
-    expect(demo.byExtension.reduce((sum, e) => sum + e.bytes, 0)).toBeLessThan(demo.progress.bytesTotal);
+    // Every sample file has a type, give or take rounding to whole bytes.
+    const byType = demo.byExtension.reduce((sum, e) => sum + e.bytes, 0);
+    expect(Math.abs(byType - demo.progress.bytesTotal)).toBeLessThan(1000);
   });
 });

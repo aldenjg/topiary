@@ -8,6 +8,8 @@ import { cn, formatBytes, formatNumber, folderAbove, pathKey } from '../utils';
 import { ContextMenu } from './ContextMenu';
 import { DataTable } from './DataTable';
 import type { Column, DataTableHandle } from './DataTable';
+import { SplitPane } from './SplitPane';
+import { Treemap } from './Treemap';
 import { FileIcon, FolderIcon, ShareCell } from './cells';
 import { handleActionKey, menuFor } from './rowActions';
 import { sizeColumns } from './sizeColumns';
@@ -18,7 +20,10 @@ const GAP_HINT =
 
 const isEntry = (row: TreeRow) => row.kind === 'folder' || row.kind === 'file';
 
-/** The scan as one tree: every folder opens in place, with its share of its parent. */
+/**
+ * The scan as one tree: every folder opens in place, with its share of its parent.
+ * The treemap below draws the same thing to scale, and the two share a selection.
+ */
 export function FoldersView() {
   const source = useStore(
     useShallow((s) => ({
@@ -38,9 +43,11 @@ export function FoldersView() {
   const toggleFolder = useStore((s) => s.toggleFolder);
   const openPath = useStore((s) => s.openPath);
   const setSizeBasis = useStore((s) => s.setSizeBasis);
+  const revealInTree = useStore((s) => s.revealInTree);
+  const isTreemapShown = useStore((s) => s.isTreemapShown);
 
   const [sort, setSort] = useState<Sort>({ by: 'size', descending: true });
-  const [menu, setMenu] = useState<{ row: TreeRow; at: { x: number; y: number } } | null>(null);
+  const [menu, setMenu] = useState<{ path: string; kind: 'folder' | 'file'; at: { x: number; y: number } } | null>(null);
   const table = useRef<DataTableHandle>(null);
 
   const rows = useMemo(() => buildTreeRows(source, sort), [source, sort]);
@@ -90,40 +97,62 @@ export function FoldersView() {
     },
   ];
 
+  const open = (path: string, kind: 'folder' | 'file') => (kind === 'folder' ? toggleFolder(path) : openPath(path));
+  const kindOf = (row: TreeRow) => (row.kind === 'folder' ? 'folder' : 'file');
+
+  const folders = (
+    <DataTable
+      ref={table}
+      label="Folders"
+      columns={columns}
+      rows={rows}
+      selected={selected === null ? null : pathKey(selected)}
+      isSelectable={isEntry}
+      onSelect={(row) => select('folders', row.path)}
+      onActivate={(row) => open(row.path, kindOf(row))}
+      onMenu={(row, at) => setMenu({ path: row.path, kind: kindOf(row), at })}
+      onKey={(event, row) => {
+        if (event.key === 'ArrowRight' && row.kind === 'folder') {
+          if (!row.expanded) toggleFolder(row.path, true);
+          else {
+            const next = rows[rows.indexOf(row) + 1];
+            if (next && next.depth > row.depth && isEntry(next)) select('folders', next.path);
+          }
+          return true;
+        }
+        if (event.key === 'ArrowLeft') {
+          if (row.expanded) toggleFolder(row.path, false);
+          else if (row.depth > 0) select('folders', folderAbove(row.path));
+          return true;
+        }
+        return handleActionKey(event, row.path);
+      }}
+      tree={(row) => ({ level: row.depth + 1, expanded: row.kind === 'folder' ? row.expanded : undefined })}
+    />
+  );
+
+  const treemap = isTreemapShown && (
+    <Treemap
+      onSelect={(path) => {
+        revealInTree(path);
+        table.current?.focus(); // so arrow keys and Delete carry on from here
+      }}
+      onOpen={open}
+      onMenu={(path, kind, at) => {
+        revealInTree(path);
+        table.current?.focus();
+        setMenu({ path, kind, at });
+      }}
+    />
+  );
+
   return (
     <>
-      <DataTable
-        ref={table}
-        label="Folders"
-        columns={columns}
-        rows={rows}
-        selected={selected === null ? null : pathKey(selected)}
-        isSelectable={isEntry}
-        onSelect={(row) => select('folders', row.path)}
-        onActivate={(row) => (row.kind === 'folder' ? toggleFolder(row.path) : openPath(row.path))}
-        onMenu={(row, at) => setMenu({ row, at })}
-        onKey={(event, row) => {
-          if (event.key === 'ArrowRight' && row.kind === 'folder') {
-            if (!row.expanded) toggleFolder(row.path, true);
-            else {
-              const next = rows[rows.indexOf(row) + 1];
-              if (next && next.depth > row.depth && isEntry(next)) select('folders', next.path);
-            }
-            return true;
-          }
-          if (event.key === 'ArrowLeft') {
-            if (row.expanded) toggleFolder(row.path, false);
-            else if (row.depth > 0) select('folders', folderAbove(row.path));
-            return true;
-          }
-          return handleActionKey(event, row.path);
-        }}
-        tree={(row) => ({ level: row.depth + 1, expanded: row.kind === 'folder' ? row.expanded : undefined })}
-      />
+      <SplitPane top={folders} bottom={treemap || null} storageKey="treemap-share" />
       {menu && (
         <ContextMenu
           at={menu.at}
-          items={menuFor(menu.row.path, menu.row.kind === 'folder' ? 'folder' : 'file')}
+          items={menuFor(menu.path, menu.kind)}
           onClose={() => setMenu(null)}
         />
       )}

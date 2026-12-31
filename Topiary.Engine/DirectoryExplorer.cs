@@ -52,69 +52,33 @@ public static class DirectoryExplorer
         if (!Directory.Exists(fullPath))
             return Empty(fullPath, "That folder no longer exists.");
 
-        using var handle = Win32.OpenDirectory(fullPath);
-        if (handle.IsInvalid)
-        {
-            var error = Marshal.GetLastWin32Error();
-            return Empty(fullPath, error == Win32.ERROR_ACCESS_DENIED
-                ? "Access denied — this folder needs administrator rights to read."
-                : $"Could not open this folder (Windows error {error}).");
-        }
-
         var folders = new List<FolderStat>();
         var files = new List<FileStat>();
         long directBytes = 0, directAllocated = 0;
 
-        var buffer = Marshal.AllocHGlobal(BufferBytes);
-        try
+        var error = Read(fullPath, (name, attributes, logical, allocated) =>
         {
-            var infoClass = Win32.FILE_INFO_BY_HANDLE_CLASS.FileIdBothDirectoryRestartInfo;
-            while (Win32.GetFileInformationByHandleEx(handle, infoClass, buffer, BufferBytes))
+            var childPath = Path.Combine(fullPath, name);
+            if ((attributes & FileAttributes.Directory) != 0)
             {
-                infoClass = Win32.FILE_INFO_BY_HANDLE_CLASS.FileIdBothDirectoryInfo;
-
-                var offset = 0;
-                while (true)
-                {
-                    var entry = buffer + offset;
-                    var next = (int)(uint)Marshal.ReadInt32(entry, Win32.IdBothDirInfo.NextEntryOffset);
-                    var attributes = (FileAttributes)Marshal.ReadInt32(entry, Win32.IdBothDirInfo.FileAttributes);
-                    var nameLength = Marshal.ReadInt32(entry, Win32.IdBothDirInfo.FileNameLength);
-                    var name = Marshal.PtrToStringUni(entry + Win32.IdBothDirInfo.FileName, nameLength / 2) ?? string.Empty;
-
-                    if (name is not ("." or ""))
-                    {
-                        if (name != "..")
-                        {
-                            var childPath = Path.Combine(fullPath, name);
-                            if ((attributes & FileAttributes.Directory) != 0)
-                            {
-                                // Recursive size comes from the scan. A folder the scan
-                                // never reached is reported as unmeasured rather than as
-                                // zero bytes, which would read as "this folder is empty".
-                                folders.Add(index?.TryGetFolder(childPath)
-                                    ?? new FolderStat(childPath, 0, 0, 0, Measured: false));
-                            }
-                            else
-                            {
-                                var logical = Marshal.ReadInt64(entry, Win32.IdBothDirInfo.EndOfFile);
-                                var allocated = Marshal.ReadInt64(entry, Win32.IdBothDirInfo.AllocationSize);
-                                files.Add(new FileStat(childPath, logical, allocated));
-                                directBytes += logical;
-                                directAllocated += allocated;
-                            }
-                        }
-                    }
-
-                    if (next == 0)
-                        break;
-                    offset += next;
-                }
+                // Recursive size comes from the scan. A folder the scan never
+                // reached is reported as unmeasured rather than as zero bytes,
+                // which would read as "this folder is empty".
+                folders.Add(index?.TryGetFolder(childPath)
+                    ?? new FolderStat(childPath, 0, 0, 0, Measured: false));
             }
-        }
-        finally
+            else
+            {
+                files.Add(new FileStat(childPath, logical, allocated));
+                directBytes += logical;
+                directAllocated += allocated;
+            }
+        });
+        if (error != 0)
         {
-            Marshal.FreeHGlobal(buffer);
+            return Empty(fullPath, error == Win32.ERROR_ACCESS_DENIED
+                ? "Access denied — this folder needs administrator rights to read."
+                : $"Could not open this folder (Windows error {error}).");
         }
 
         var totalEntries = folders.Count + files.Count;
@@ -133,6 +97,55 @@ public static class DirectoryExplorer
             directAllocated,
             truncated,
             Error: null);
+    }
+
+    /// <summary>
+    /// Hands every entry directly inside a folder to <paramref name="onEntry"/> as
+    /// (name, attributes, logical size, allocated size). Returns 0, or the Windows
+    /// error that kept the folder from being opened.
+    /// </summary>
+    internal static int Read(string path, Action<string, FileAttributes, long, long> onEntry)
+    {
+        using var handle = Win32.OpenDirectory(path);
+        if (handle.IsInvalid)
+            return Marshal.GetLastWin32Error();
+
+        var buffer = Marshal.AllocHGlobal(BufferBytes);
+        try
+        {
+            var infoClass = Win32.FILE_INFO_BY_HANDLE_CLASS.FileIdBothDirectoryRestartInfo;
+            while (Win32.GetFileInformationByHandleEx(handle, infoClass, buffer, BufferBytes))
+            {
+                infoClass = Win32.FILE_INFO_BY_HANDLE_CLASS.FileIdBothDirectoryInfo;
+
+                var offset = 0;
+                while (true)
+                {
+                    var entry = buffer + offset;
+                    var next = (int)(uint)Marshal.ReadInt32(entry, Win32.IdBothDirInfo.NextEntryOffset);
+                    var nameLength = Marshal.ReadInt32(entry, Win32.IdBothDirInfo.FileNameLength);
+                    var name = Marshal.PtrToStringUni(entry + Win32.IdBothDirInfo.FileName, nameLength / 2) ?? string.Empty;
+
+                    if (name is not ("." or ".." or ""))
+                    {
+                        onEntry(
+                            name,
+                            (FileAttributes)Marshal.ReadInt32(entry, Win32.IdBothDirInfo.FileAttributes),
+                            Marshal.ReadInt64(entry, Win32.IdBothDirInfo.EndOfFile),
+                            Marshal.ReadInt64(entry, Win32.IdBothDirInfo.AllocationSize));
+                    }
+
+                    if (next == 0)
+                        break;
+                    offset += next;
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return 0;
     }
 
     /// <summary>The folder one level up, or null at the scan root (drill-up stops there).</summary>

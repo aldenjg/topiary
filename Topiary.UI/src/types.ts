@@ -6,6 +6,7 @@ export type FromWebMessage =
   | { type: "CancelScan"; scanId: string | null }
   | { type: "OpenPath"; path: string }
   | { type: "DrillDown"; path: string; scanId: string | null; requestId: string }
+  | { type: "GetTreemap"; scanId: string; requestId: string }
   | { type: "GetDrives" }
   | { type: "GenerateAIInsights"; scanId: string | null; requestId: string }
   | { type: "GetAIPreview"; scanId: string | null }
@@ -62,6 +63,7 @@ export type ToWebMessage =
       truncatedEntries: number;
       error: string | null;
     }
+  | { type: "Treemap"; scanId: string; requestId: string; nodes: TreemapItem[] }
   | {
       type: "AIInsights";
       status: AIInsightStatus;
@@ -162,6 +164,19 @@ export interface DirectoryView {
   loading: boolean;
 }
 
+/** One area of the treemap, as the host lists them: each after the folder that holds it. */
+export interface TreemapItem {
+  /** Index of that folder in the same list; -1 for the scanned folder. */
+  parent: number;
+  /** `group` is the files of one extension in one folder that are too small to show alone. */
+  kind: "folder" | "file" | "group";
+  /** One path segment, or an extension for a group. */
+  name: string;
+  bytes: number;
+  allocatedBytes: number;
+  fileCount: number;
+}
+
 /** The tabs of the main window. */
 export type View = "folders" | "files" | "types" | "suggestions";
 
@@ -239,6 +254,9 @@ export interface ScanState {
   tree: Record<string, DirectoryView>;
   /** Folders open in the tree, by `pathKey`. */
   expanded: Record<string, boolean>;
+  /** Null until asked for and answered. */
+  treemap: TreemapItem[] | null;
+  isTreemapShown: boolean;
   /** The selected path in each list. Kept apart so no action hits a row that is off screen. */
   selection: { folders: string | null; files: string | null };
   error: string | null;

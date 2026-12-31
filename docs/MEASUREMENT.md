@@ -88,6 +88,25 @@ different facts, and showing "0 B" for both would state the wrong one.
 The folder tree starts at the scan root for the same reason. Everything above it is
 unmeasured by definition, so there is no way to navigate there.
 
+## What the treemap leaves out
+
+The treemap draws whatever is at least 1/40,000 of the scan: about 9 MB on a drive
+with 360 GB in use. Smaller files are drawn together by type within their folder where
+that makes something big enough to see. Whatever is still too small is a grey area
+marked "smaller items", at its true size, so a folder is never drawn smaller than it
+is. On the reference machine that grey is 12% of `C:`.
+
+A scan keeps a total for every folder but not a list of every file, so the files are
+read when the map is drawn. Two things follow:
+
+- A file that changed since the scan has its current size, inside a folder that still
+  has its scanned one.
+- A folder of hard links lists more than it was charged for, because the data is
+  counted once (see below). Its files are scaled to fit. The folder keeps its measured
+  area, and pointing at a file gives the file's real size.
+
+Space that belongs to no file has a row in the folder tree and no area in the map.
+
 ## Which link a hard-linked file is filed under
 
 A file with several hard links is counted once, under one of them. When you scan a

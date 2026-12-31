@@ -21,7 +21,7 @@ does the presenting. The two halves talk over a JSON message bridge.
 
 <p align="center">
   <img src="assets/screenshot.png" width="900"
-       alt="Topiary after scanning a drive: 385 GB used of 466 GB, and a folder tree opened down to AppData, each row with its share of the parent folder as a bar, its size on disk, its size and its file count. One row, 'Not in any file', holds the 3.6 GB the scan could not attribute.">
+       alt="Topiary after scanning a drive: 363 GB used of 466 GB. A folder tree is opened down to AppData, each row with its share of the parent folder as a bar, its size on disk, its size and its file count. Below it a treemap draws the same folders and files to scale, coloured by file type, with the selected folder outlined.">
 </p>
 
 <p align="center">
@@ -65,6 +65,9 @@ window you interact with is never elevated. Scanning a folder asks for nothing.
   recursive sizes and its share of the parent. Arrow keys, Enter, Delete and right
   click do what they do in Explorer. There are also lists of the largest files,
   which can show any file in the tree, and of file types.
+- **A treemap under the tree.** The same scan drawn to scale and coloured by file
+  type, so one huge file stands out however deep it is buried. Click an area to find
+  it in the tree; select a row to see it outlined in the map.
 - **Deletes to the Recycle Bin, never past it.** Any file or folder in the results
   can be moved to the bin after a confirmation that measures it afresh. If the bin
   cannot hold it, Topiary refuses rather than deleting it for good. It also refuses

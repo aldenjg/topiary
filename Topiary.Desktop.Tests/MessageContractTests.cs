@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using Topiary.Engine;
 
 namespace Topiary.Desktop.Tests;
 
@@ -252,6 +253,49 @@ public class MessageContractTests
         // A scan id alone cannot tell two drill-downs within one scan apart, so the
         // answer has to say which request it belongs to.
         Assert.Equal("req-7", root.GetProperty("requestId").GetString());
+    }
+
+    [Fact]
+    public void GetTreemap_CarriesItsScanAndRequest()
+    {
+        const string json = """{ "type": "GetTreemap", "scanId": "s1", "requestId": "r2" }""";
+
+        var request = Assert.IsType<GetTreemapMessage>(JsonSerializer.Deserialize<FromWebMessage>(json, Options));
+
+        Assert.Equal(("s1", "r2"), (request.scanId, request.requestId));
+    }
+
+    [Fact]
+    public void Treemap_ListsEveryAreaAfterItsFolder()
+    {
+        static TreemapNode Leaf(string name, TreemapKind kind) => new(name, kind, 10, 16, 2, Array.Empty<TreemapNode>());
+        var root = new TreemapNode(@"C:\", TreemapKind.Folder, 30, 48, 5, new[]
+        {
+            new TreemapNode("Users", TreemapKind.Folder, 20, 32, 3, new[] { Leaf("a.iso", TreemapKind.File) }),
+            Leaf(".dll", TreemapKind.Group),
+        });
+
+        var json = JsonSerializer.Serialize<ToWebMessage>(new TreemapMessage("s1", "r2", TreemapMessage.Flatten(root)), Options);
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("Treemap", doc.RootElement.GetProperty("type").GetString());
+        var nodes = doc.RootElement.GetProperty("nodes").EnumerateArray().ToArray();
+        Assert.Equal(new[] { -1, 0, 1, 0 }, nodes.Select(n => n.GetProperty("parent").GetInt32()));
+        Assert.Equal(new[] { "folder", "folder", "file", "group" }, nodes.Select(n => n.GetProperty("kind").GetString()));
+        Assert.Equal(16, nodes[2].GetProperty("allocatedBytes").GetInt64());
+        Assert.Empty(TreemapMessage.Flatten(null));
+    }
+
+    [Fact]
+    public void Treemap_SurvivesFoldersDeeperThanTheSerializerNests()
+    {
+        var node = new TreemapNode("leaf", TreemapKind.File, 1, 1, 1, Array.Empty<TreemapNode>());
+        for (var i = 0; i < 200; i++)
+            node = new TreemapNode("d", TreemapKind.Folder, 1, 1, 1, new[] { node });
+
+        var json = JsonSerializer.Serialize<ToWebMessage>(new TreemapMessage("s", "r", TreemapMessage.Flatten(node)), Options);
+
+        Assert.Contains("leaf", json);
     }
 
     [Fact]

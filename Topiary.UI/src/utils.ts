@@ -48,8 +48,8 @@ export function cn(...classes: (string | undefined | null | false)[]): string {
 
 // ---------------------------------------------------------------------------
 // Storage categories — a breakdown derived from extensions.
-// Colors are the validated categorical palette in fixed slot order; "Other"
-// is a neutral, never a hue.
+// The colors are in index.css, chosen so any two can sit side by side in the
+// treemap. "Other" is a neutral, never a hue.
 // ---------------------------------------------------------------------------
 
 export interface Category {

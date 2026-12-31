@@ -108,6 +108,8 @@ function Tabs() {
   const openPath = useStore((s) => s.openPath);
   const requestRecycle = useStore((s) => s.requestRecycle);
   const revealInTree = useStore((s) => s.revealInTree);
+  const isTreemapShown = useStore((s) => s.isTreemapShown);
+  const showTreemap = useStore((s) => s.showTreemap);
   const path = useStore((s) => (s.view === 'folders' || s.view === 'files' ? s.selection[s.view] : null));
 
   return (
@@ -132,6 +134,11 @@ function Tabs() {
       </div>
       {(view === 'folders' || view === 'files') && (
         <div className="flex items-center self-center">
+          {view === 'folders' && !isTreemapShown && (
+            <button onClick={() => showTreemap(true)} className="btn btn-quiet h-6">
+              Show treemap
+            </button>
+          )}
           {view === 'files' && (
             <button disabled={!path || !hasResults} onClick={() => revealInTree(path!)} className="btn btn-quiet h-6">
               Show in folder tree

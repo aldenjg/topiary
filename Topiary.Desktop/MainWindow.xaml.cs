@@ -237,6 +237,9 @@ public partial class MainWindow : Window
             case DrillDownMessage drill:
                 await DrillDown(drill.scanId, drill.requestId, drill.path);
                 break;
+            case GetTreemapMessage treemap:
+                await SendTreemap(treemap.scanId, treemap.requestId);
+                break;
             case GetDrivesMessage:
                 await SendDrives();
                 break;
@@ -486,6 +489,28 @@ public partial class MainWindow : Window
             listing.DirectFileBytes,
             listing.TruncatedEntries,
             listing.Error));
+    }
+
+    private async Task SendTreemap(string scanId, string requestId)
+    {
+        var session = _activeScan;
+        if (session?.Index is not { } index || !string.Equals(scanId, session.Id, StringComparison.Ordinal))
+            return;
+
+        TreemapNodeDto[] nodes;
+        try
+        {
+            nodes = await Task.Run(() => TreemapMessage.Flatten(Treemap.Build(index)));
+        }
+        catch (Exception ex)
+        {
+            // The tree above it has every number; an empty map is not worth an alarm.
+            Diagnostics.Log.Error("Could not build the treemap", ex);
+            nodes = Array.Empty<TreemapNodeDto>();
+        }
+
+        if (ReferenceEquals(_activeScan, session))
+            await PostWebMessage(new TreemapMessage(session.Id, requestId, nodes));
     }
 
     // -----------------------------------------------------------------

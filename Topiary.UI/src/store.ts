@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { demoListing, demoRecycle, demoSnapshot } from './demo';
+import { demoListing, demoRecycle, demoSnapshot, demoTreemap } from './demo';
 import type { ScanState, SizeBasis, ToWebMessage, View } from './types';
 import { addMessageListener, folderAbove, hasBridge, isWithin, pathKey, postMessage } from './utils';
 
@@ -15,6 +15,7 @@ interface AppStore extends ScanState {
   toggleFolder: (path: string, open?: boolean) => void;
   /** Opens every folder above `path` and selects it in the tree. */
   revealInTree: (path: string) => void;
+  showTreemap: (shown: boolean) => void;
   requestDrives: () => void;
   requestApiKeyStatus: () => void;
   requestAppInfo: () => void;
@@ -57,7 +58,12 @@ let pendingAiRequestId: string | null = null;
  */
 const pendingFolders = new Map<string, string>();
 
-const emptyTree = { tree: {}, expanded: {}, selection: { folders: null, files: null } };
+/** The one treemap being waited for. */
+let pendingTreemapId: string | null = null;
+
+const TREEMAP_SHOWN_KEY = 'treemap-shown';
+
+const emptyTree = { treemap: null, tree: {}, expanded: {}, selection: { folders: null, files: null } };
 
 function newRequestId(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -81,6 +87,7 @@ export const useStore = create<AppStore>((set, get) => ({
   largestFiles: [],
   view: 'folders',
   ...emptyTree,
+  isTreemapShown: localStorage.getItem(TREEMAP_SHOWN_KEY) !== 'false',
   error: null,
   elapsedMs: 0,
   aiInsights: [],
@@ -105,6 +112,7 @@ export const useStore = create<AppStore>((set, get) => ({
 
     pendingAiRequestId = null;
     pendingFolders.clear();
+    pendingTreemapId = null;
 
     set({
       // Cleared until the host answers with ScanStarted, which assigns the id
@@ -193,6 +201,12 @@ export const useStore = create<AppStore>((set, get) => ({
       get().toggleFolder(above, true);
       at = above;
     }
+  },
+
+  showTreemap: (shown: boolean) => {
+    localStorage.setItem(TREEMAP_SHOWN_KEY, String(shown));
+    set({ isTreemapShown: shown });
+    if (shown) requestTreemap();
   },
 
   requestDrives: () => postMessage({ type: 'GetDrives' }),
@@ -333,6 +347,7 @@ export const useStore = create<AppStore>((set, get) => ({
           selection: { ...state.selection, folders: state.currentPath },
         });
         get().toggleFolder(state.currentPath, true);
+        if (state.isTreemapShown) requestTreemap();
         break;
 
       case 'ScanError':
@@ -359,6 +374,12 @@ export const useStore = create<AppStore>((set, get) => ({
         set({ tree: { ...state.tree, [key]: { path, folders, files, truncatedEntries, error, loading: false } } });
         break;
       }
+
+      case 'Treemap':
+        if (message.requestId !== pendingTreemapId) return;
+        pendingTreemapId = null;
+        set({ treemap: message.nodes });
+        break;
 
       case 'AIInsights': {
         if (message.requestId !== null && message.requestId !== pendingAiRequestId) return;
@@ -471,6 +492,18 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 }));
+
+/** Asks for the treemap once per scan, and only if it is on screen: it costs directory reads. */
+function requestTreemap() {
+  const { scanId, hasResults, treemap } = useStore.getState();
+  if (!scanId || !hasResults || treemap || pendingTreemapId) return;
+  if (!hasBridge()) {
+    useStore.setState({ treemap: demoTreemap() });
+    return;
+  }
+  pendingTreemapId = newRequestId();
+  postMessage({ type: 'GetTreemap', scanId, requestId: pendingTreemapId });
+}
 
 // Set up message listener when store is created
 addMessageListener((message: ToWebMessage) => {
