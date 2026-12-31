@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { Loader2, ShieldAlert, Trash2, TriangleAlert } from 'lucide-react';
 import { useStore } from '../store';
 import { baseName, formatBytes, formatCount } from '../utils';
 
@@ -25,6 +24,13 @@ export function RecycleDialog() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, dismissRecycle]);
+
+  // Back to the list afterwards, so the arrow keys carry on where they were.
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    return () => opener?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (open) cancelButton.current?.focus();
@@ -53,68 +59,47 @@ export function RecycleDialog() {
         aria-modal="true"
         aria-labelledby="recycle-title"
         aria-describedby="recycle-body"
-        className="animate-rise w-full max-w-lg rounded-xl border border-hairline bg-surface p-5 shadow-2xl"
+        className="w-full max-w-lg rounded border border-baseline bg-surface shadow-xl shadow-black/50"
       >
-        <h2 id="recycle-title" className="flex items-center gap-2 text-sm font-semibold">
-          {stopped ? (
-            <ShieldAlert className="h-4 w-4 shrink-0 text-critical" />
-          ) : (
-            <Trash2 className="h-4 w-4 shrink-0 text-ink-secondary" />
-          )}
-          {title}
-        </h2>
+        <div className="p-5">
+          <h2 id="recycle-title" className="text-[15px] font-semibold">
+            {title}
+          </h2>
 
-        <div id="recycle-body" className="mt-4 space-y-3 text-xs text-ink-secondary">
-          <div className="rounded-lg border border-hairline bg-raised/50 px-3 py-2.5">
-            <div className="break-words text-sm font-medium text-ink">{baseName(path)}</div>
-            <div className="mt-0.5 break-all text-ink-muted">{path}</div>
-            {phase === 'checking' ? (
-              <div className="mt-2 flex items-center gap-1.5 text-ink-muted">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                Measuring what is there now…
-              </div>
+          <div id="recycle-body" className="mt-3 space-y-3">
+            <div className="selectable border border-hairline bg-plane px-3 py-2">
+              <div className="break-words">{baseName(path)}</div>
+              <div className="mt-0.5 break-all text-xs text-ink-muted">{path}</div>
+              {phase === 'checking' ? (
+                <div className="mt-1.5 text-ink-muted">Measuring what is there now…</div>
+              ) : (
+                item && (
+                  <div className="mt-1.5 tabular-nums">
+                    {formatBytes(item.allocatedBytes)} on disk
+                    {item.isDirectory && `, ${formatCount(item.fileCount, 'file')}`}
+                  </div>
+                )
+              )}
+            </div>
+
+            {stopped ? (
+              <p>{message}</p>
             ) : (
-              item && (
-                <div className="mt-2 tabular-nums">
-                  {formatBytes(item.allocatedBytes)} on disk
-                  {item.isDirectory && ` · ${formatCount(item.fileCount, 'file')}`}
-                </div>
-              )
+              <p className="text-ink-secondary">
+                You can restore it from the Recycle Bin. It keeps taking up space until the bin is emptied.
+              </p>
             )}
+
+            {item?.warning && !stopped && <p className="border-l-2 border-critical pl-2.5">{item.warning}</p>}
           </div>
-
-          {stopped ? (
-            <p>{message}</p>
-          ) : (
-            <p className="text-ink-muted">
-              You can restore it from the Recycle Bin. It keeps taking up space until the bin is emptied.
-            </p>
-          )}
-
-          {item?.warning && !stopped && (
-            <p className="flex items-start gap-1.5">
-              <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0 text-critical" />
-              {item.warning}
-            </p>
-          )}
         </div>
 
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            ref={cancelButton}
-            onClick={dismissRecycle}
-            disabled={phase === 'moving'}
-            className="rounded-lg border border-hairline px-4 py-2 text-xs text-ink-secondary transition-colors hover:bg-raised disabled:opacity-40"
-          >
+        <div className="flex justify-end gap-2 border-t border-hairline px-5 py-3">
+          <button ref={cancelButton} onClick={dismissRecycle} disabled={phase === 'moving'} className="btn min-w-20">
             {stopped ? 'Close' : 'Cancel'}
           </button>
           {!stopped && (
-            <button
-              onClick={confirmRecycle}
-              disabled={phase !== 'confirm'}
-              className="flex items-center gap-1.5 rounded-lg bg-critical px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-            >
-              {phase === 'moving' && <Loader2 className="h-3 w-3 animate-spin" />}
+            <button onClick={confirmRecycle} disabled={phase !== 'confirm'} className="btn btn-danger">
               {phase === 'moving' ? 'Moving…' : 'Move to Recycle Bin'}
             </button>
           )}

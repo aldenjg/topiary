@@ -123,8 +123,8 @@ own.
 ## Reporting issues
 
 Use the issue templates. Include your Windows version, the Topiary version, which
-engine the scan used (shown in the header), and — for anything about wrong numbers
-— the coverage line the UI displayed. Settings → *Export support information*
+engine the scan used (shown in the status bar), and — for anything about wrong numbers
+— what the coverage link in the status bar said. Settings → *Export support information*
 gathers most of this; read it before attaching it.
 
 ## Code of conduct

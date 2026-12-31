@@ -1,20 +1,10 @@
 import { useEffect, useState } from 'react';
-import {
-  CircleCheck,
-  CircleDashed,
-  FileText,
-  KeyRound,
-  LifeBuoy,
-  Lock,
-  ShieldCheck,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { X } from 'lucide-react';
 import { useStore } from '../store';
 import { hasBridge } from '../utils';
 
 /**
- * App settings, reachable from the header at any time: the OpenAI API key, the
+ * App settings, reachable from the toolbar at any time: the OpenAI API key, the
  * consent that governs whether anything is sent at all, and a local diagnostics
  * export for bug reports.
  */
@@ -56,14 +46,14 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
-        className="animate-rise w-full max-w-lg rounded-xl border border-hairline bg-surface shadow-2xl"
+        className="w-full max-w-lg rounded border border-baseline bg-surface shadow-xl shadow-black/50"
       >
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-4">
-          <h2 className="text-sm font-semibold">Settings</h2>
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+          <h2 className="text-[15px] font-semibold">Settings</h2>
           <button
             onClick={onClose}
             aria-label="Close settings"
-            className="rounded-md p-1 text-ink-muted transition-colors hover:bg-raised hover:text-ink"
+            className="p-1 text-ink-muted hover:text-ink"
           >
             <X className="h-4 w-4" />
           </button>
@@ -75,19 +65,12 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
           <section className="px-5 py-4">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 className="flex items-center gap-2 text-sm font-medium">
-                  <KeyRound className="h-4 w-4 text-accent" />
-                  OpenAI API key
-                </h3>
+                <h3 className="font-semibold">OpenAI API key</h3>
                 <p className="mt-1 text-xs text-ink-muted">
                   Needed for cleanup suggestions. Storing a key does not send anything by itself.
                 </p>
               </div>
-              <span
-                className="flex shrink-0 items-center gap-1.5 rounded-full border border-hairline px-2.5 py-1 text-xs"
-                style={{ color: hasApiKey ? 'var(--color-good)' : 'var(--color-ink-muted)' }}
-              >
-                {hasApiKey ? <CircleCheck className="h-3 w-3" /> : <CircleDashed className="h-3 w-3" />}
+              <span className="shrink-0 text-xs text-ink-secondary">
                 {hasApiKey ? 'Key configured' : hasApiKey === null ? 'Checking…' : 'No key saved'}
               </span>
             </div>
@@ -110,52 +93,45 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
                     }}
                     placeholder={hasApiKey ? 'Paste a new key to replace the current one' : 'sk-…'}
                     autoComplete="off"
-                    className="min-w-0 flex-1 rounded-lg border border-hairline bg-raised/50 px-3 py-2 font-mono text-xs placeholder:font-sans placeholder:text-ink-muted focus:border-accent/60 focus:outline-none"
+                    className="field flex-1 font-mono placeholder:font-sans"
                   />
                   <button
                     type="submit"
                     disabled={!draft.trim()}
-                    className="rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                    className="btn btn-primary"
                   >
                     {hasApiKey ? 'Replace' : 'Save'}
                   </button>
                 </form>
 
                 <div className="mt-3 flex items-center justify-between gap-4">
-                  <p className="flex items-start gap-1.5 text-xs text-ink-muted">
-                    <Lock className="mt-0.5 h-3 w-3 shrink-0" />
-                    <span>
-                      Encrypted with Windows DPAPI, tied to your Windows account on this PC, and only ever sent to
-                      OpenAI. Get a key at platform.openai.com.
-                    </span>
+                  <p className="text-xs text-ink-muted">
+                    Encrypted with Windows DPAPI, tied to your Windows account on this PC, and only ever sent to OpenAI.
+                    Get a key at platform.openai.com.
                   </p>
                   {apiKeySource === 'stored' && (
                     <button
                       onClick={clearApiKey}
-                      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-hairline px-3 py-1.5 text-xs text-ink-secondary transition-colors hover:border-critical/50 hover:text-critical"
+                      className="btn"
                     >
-                      <Trash2 className="h-3 w-3" />
                       Remove key
                     </button>
                   )}
                 </div>
 
                 {justSaved && hasApiKey && (
-                  <p className="mt-3 flex items-center gap-1.5 text-xs text-good">
-                    <CircleCheck className="h-3 w-3" />
-                    Key saved securely.
-                  </p>
+                  <p className="mt-3 text-xs text-good">Key saved, encrypted.</p>
                 )}
 
                 {apiKeySource === 'environment' && (
-                  <p className="mt-3 rounded-lg border border-hairline bg-raised/50 px-3 py-2.5 text-xs text-ink-muted">
+                  <p className="mt-3 text-xs text-ink-secondary">
                     Currently using the <span className="font-mono">OPENAI_API_KEY</span> environment variable. A key
                     saved here takes precedence over it.
                   </p>
                 )}
               </>
             ) : (
-              <p className="mt-4 rounded-lg border border-hairline bg-raised/50 px-3 py-2.5 text-xs text-ink-muted">
+              <p className="mt-4 text-xs text-ink-secondary">
                 This is the browser preview — API key management is available in the desktop app.
               </p>
             )}
@@ -176,10 +152,7 @@ function AiConsentSection({ bridged }: { bridged: boolean }) {
     <section className="px-5 py-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className="flex items-center gap-2 text-sm font-medium">
-            <ShieldCheck className="h-4 w-4 text-accent" />
-            Send scan summaries to OpenAI
-          </h3>
+          <h3 className="font-semibold">Send scan summaries to OpenAI</h3>
           <p className="mt-1 text-xs text-ink-muted">
             When on, asking for cleanup suggestions sends this scan's folder paths, folder sizes, file-extension totals
             and drive capacity to OpenAI. File names and file contents are never sent, and requests opt out of
@@ -212,10 +185,7 @@ function DiagnosticsSection({ bridged }: { bridged: boolean }) {
 
   return (
     <section className="px-5 py-4">
-      <h3 className="flex items-center gap-2 text-sm font-medium">
-        <LifeBuoy className="h-4 w-4 text-accent" />
-        Diagnostics
-      </h3>
+      <h3 className="font-semibold">Diagnostics</h3>
       <p className="mt-1 text-xs text-ink-muted">
         Writes a plain-text file with app and Windows versions, drive layout, this session's scan totals and recent log
         lines. It stays on this PC — read it before attaching it to a bug report.
@@ -223,13 +193,12 @@ function DiagnosticsSection({ bridged }: { bridged: boolean }) {
       <button
         onClick={exportDiagnostics}
         disabled={!bridged}
-        className="mt-3 flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-1.5 text-xs text-ink-secondary transition-colors hover:bg-raised disabled:opacity-40"
+        className="btn mt-3"
       >
-        <FileText className="h-3 w-3" />
         Export support information
       </button>
       {diagnosticsPath && (
-        <p className="mt-2 break-all text-xs text-good">Saved to {diagnosticsPath}</p>
+        <p className="selectable mt-2 break-all text-xs text-good">Saved to {diagnosticsPath}</p>
       )}
     </section>
   );

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { bridge } from './test/setup';
 import { useStore } from './store';
 import type { Coverage, ToWebMessage } from './types';
+import { pathKey } from './utils';
 
 const initialState = useStore.getState();
 
@@ -70,12 +71,21 @@ function beginScan(scanId: string) {
   bridge.receive(started(scanId));
 }
 
-/** The request id the store generated for the most recent drill-down. */
-function lastDrillRequestId(): string {
-  const sent = [...bridge.sent].reverse().find((m) => m.type === 'DrillDown');
-  if (!sent || sent.type !== 'DrillDown') throw new Error('no DrillDown was sent');
+/** The request id the store generated the last time it asked for this folder. */
+function requestIdFor(path: string): string {
+  const sent = [...bridge.sent].reverse().find((m) => m.type === 'DrillDown' && m.path === path);
+  if (!sent || sent.type !== 'DrillDown') throw new Error(`no DrillDown was sent for ${path}`);
   return sent.requestId;
 }
+
+/** Finishes a scan of C:\\ and answers the request for its first level. */
+function finishScanOf(scanId: string) {
+  beginScan(scanId);
+  bridge.receive({ type: 'ScanComplete', scanId, elapsedMs: 10, coverage });
+  bridge.receive(listing(scanId, requestIdFor('C:\\'), 'C:\\'));
+}
+
+const treeOf = (path: string) => useStore.getState().tree[pathKey(path)];
 
 beforeEach(() => {
   useStore.setState(initialState, true);
@@ -213,31 +223,34 @@ describe('messages are scoped to the active scan', () => {
     beginScan('scan-b');
     bridge.receive(listing('scan-a', 'req-1', 'C:\\Windows'));
 
-    expect(useStore.getState().explorer).toBeNull();
+    expect(useStore.getState().tree).toEqual({});
   });
 });
 
-describe('drill-down', () => {
-  it('asks the host for the folder and shows a loading state', () => {
+describe('the folder tree', () => {
+  it('opens the scanned folder as soon as the scan finishes', () => {
     beginScan('scan-a');
-    useStore.getState().drillDown('C:\\Windows');
+    bridge.receive({ type: 'ScanComplete', scanId: 'scan-a', elapsedMs: 10, coverage });
 
-    expect(bridge.sent.at(-1)).toMatchObject({
-      type: 'DrillDown',
-      path: 'C:\\Windows',
-      scanId: 'scan-a',
-    });
-    expect(lastDrillRequestId()).toBeTruthy();
-    expect(useStore.getState().explorer).toMatchObject({ path: 'C:\\Windows', loading: true });
+    expect(bridge.sent.at(-1)).toMatchObject({ type: 'DrillDown', path: 'C:\\', scanId: 'scan-a' });
+    expect(treeOf('C:\\').loading).toBe(true);
+    expect(useStore.getState().selection.folders).toBe('C:\\');
   });
 
-  it('renders the listing the host returns', () => {
+  it('stays shut while the scan is running, when the host has no sizes to give', () => {
     beginScan('scan-a');
-    useStore.getState().drillDown('C:\\Windows');
+    useStore.getState().toggleFolder('C:\\Windows');
+
+    expect(bridge.sent.some((m) => m.type === 'DrillDown')).toBe(false);
+  });
+
+  it('keeps what the host returns for a folder', () => {
+    finishScanOf('scan-a');
+    useStore.getState().toggleFolder('C:\\Windows');
     bridge.receive({
       type: 'DirectoryListing',
       scanId: 'scan-a',
-      requestId: lastDrillRequestId(),
+      requestId: requestIdFor('C:\\Windows'),
       path: 'C:\\Windows',
       parentPath: 'C:\\',
       folders: [{ path: 'C:\\Windows\\WinSxS', bytes: 900, allocatedBytes: 910, fileCount: 5, measured: true }],
@@ -247,57 +260,76 @@ describe('drill-down', () => {
       error: null,
     });
 
-    const explorer = useStore.getState().explorer!;
-    expect(explorer.loading).toBe(false);
-    expect(explorer.folders).toHaveLength(1);
-    expect(explorer.files).toHaveLength(1);
-    expect(explorer.truncatedEntries).toBe(3);
+    expect(treeOf('C:\\Windows')).toMatchObject({ loading: false, truncatedEntries: 3 });
+    expect(treeOf('C:\\Windows').folders).toHaveLength(1);
+    expect(treeOf('C:\\Windows').files).toHaveLength(1);
   });
 
-  it('an older answer cannot replace the folder the user moved on to', () => {
-    beginScan('scan-a');
+  it('accepts answers for several folders in any order', () => {
+    finishScanOf('scan-a');
+    useStore.getState().toggleFolder('C:\\Windows');
+    useStore.getState().toggleFolder('C:\\Users');
+    bridge.receive(listing('scan-a', requestIdFor('C:\\Users'), 'C:\\Users'));
+    bridge.receive(listing('scan-a', requestIdFor('C:\\Windows'), 'C:\\Windows'));
 
-    useStore.getState().drillDown('C:\\Windows');
-    const firstRequest = lastDrillRequestId();
-
-    // The user clicks through before the first answer arrives.
-    useStore.getState().drillDown('C:\\Users');
-    const secondRequest = lastDrillRequestId();
-    expect(secondRequest).not.toBe(firstRequest);
-
-    bridge.receive(listing('scan-a', secondRequest, 'C:\\Users'));
-    bridge.receive(listing('scan-a', firstRequest, 'C:\\Windows'));
-
-    // Both responses share a scan id, so only a per-request id can tell them apart.
-    expect(useStore.getState().explorer!.path).toBe('C:\\Users');
+    expect(treeOf('C:\\Users').loading).toBe(false);
+    expect(treeOf('C:\\Windows').loading).toBe(false);
   });
 
-  it('a late answer cannot reopen a folder view the user closed', () => {
-    beginScan('scan-a');
-    useStore.getState().drillDown('C:\\Windows');
-    const requestId = lastDrillRequestId();
+  it('ignores an older answer for a folder that has been asked for again', () => {
+    finishScanOf('scan-a');
+    useStore.getState().loadFolder('C:\\Users');
+    const first = requestIdFor('C:\\Users');
+    useStore.getState().loadFolder('C:\\Users');
+    bridge.receive(listing('scan-a', first, 'C:\\Users'));
 
-    useStore.getState().closeExplorer();
+    expect(treeOf('C:\\Users').loading).toBe(true);
+  });
+
+  it('reads a folder once, however often it is opened and closed', () => {
+    finishScanOf('scan-a');
+    for (let i = 0; i < 3; i++) useStore.getState().toggleFolder('C:\\Windows');
+
+    expect(bridge.sent.filter((m) => m.type === 'DrillDown' && m.path === 'C:\\Windows')).toHaveLength(1);
+  });
+
+  it('moves the selection to a folder closed over it', () => {
+    finishScanOf('scan-a');
+    useStore.getState().toggleFolder('C:\\Windows');
+    useStore.getState().select('folders', 'C:\\Windows\\WinSxS');
+    useStore.getState().toggleFolder('C:\\Windows');
+
+    expect(useStore.getState().selection.folders).toBe('C:\\Windows');
+  });
+
+  it('opens every folder above a file to show it', () => {
+    finishScanOf('scan-a');
+    useStore.getState().setView('files');
+    useStore.getState().revealInTree('C:\\Users\\you\\big.iso');
+
+    const state = useStore.getState();
+    expect(state.view).toBe('folders');
+    expect(state.selection.folders).toBe('C:\\Users\\you\\big.iso');
+    expect(state.expanded).toMatchObject({ 'c:': true, 'c:\\users': true, 'c:\\users\\you': true });
+    expect(state.expanded['c:\\users\\you\\big.iso']).toBeUndefined();
+  });
+
+  it('will not reveal something outside the scan', () => {
+    finishScanOf('scan-a');
+    useStore.getState().revealInTree('D:\\elsewhere');
+
+    expect(useStore.getState().selection.folders).toBe('C:\\');
+  });
+
+  it('is cleared by a new scan, along with answers still on their way', () => {
+    finishScanOf('scan-a');
+    useStore.getState().toggleFolder('C:\\Windows');
+    const requestId = requestIdFor('C:\\Windows');
+    useStore.getState().startScan('D:\\');
+    bridge.receive(started('scan-a')); // even if the scan id were to match
     bridge.receive(listing('scan-a', requestId, 'C:\\Windows'));
 
-    expect(useStore.getState().explorer).toBeNull();
-  });
-
-  it('closes without touching the scan', () => {
-    beginScan('scan-a');
-    useStore.getState().drillDown('C:\\Windows');
-    useStore.getState().closeExplorer();
-
-    expect(useStore.getState().explorer).toBeNull();
-    expect(useStore.getState().scanId).toBe('scan-a');
-  });
-
-  it('a new scan clears whatever folder was open', () => {
-    beginScan('scan-a');
-    useStore.getState().drillDown('C:\\Windows');
-    useStore.getState().startScan('D:\\');
-
-    expect(useStore.getState().explorer).toBeNull();
+    expect(useStore.getState().tree).toEqual({});
   });
 });
 
@@ -644,25 +676,43 @@ describe('moving something to the Recycle Bin', () => {
     expect(state.largestFiles).toHaveLength(1);
   });
 
-  it.each([
-    ['refreshes the folder it was in', 'C:\\Users\\you\\Videos', 'C:\\Users\\you\\Videos'],
-    ['steps out of a folder that has gone', `${file}\\inner`, 'C:\\Users\\you\\Videos'],
-    ['leaves an unrelated folder alone', 'C:\\Users\\you\\Videos\\2024', null],
-  ])('%s', (_name, open, expected) => {
+  it('takes it out of the tree at once and reads its folder again', () => {
+    const folder = 'C:\\Users\\you\\Videos';
     finishScan([file]);
-    useStore.getState().drillDown(open);
-    bridge.receive(listing('scan-a', lastDrillRequestId(), open));
+    useStore.getState().toggleFolder(folder);
+    bridge.receive({
+      ...listing('scan-a', requestIdFor(folder), folder),
+      files: [{ path: file, bytes: 5, allocatedBytes: 5 }],
+    } as ToWebMessage);
+    useStore.getState().select('folders', file);
     bridge.sent.length = 0;
     recycle(file);
 
-    const drill = bridge.sent.find((m) => m.type === 'DrillDown');
-    expect(drill?.type === 'DrillDown' ? drill.path : null).toBe(expected);
+    expect(treeOf(folder).files).toEqual([]);
+    expect(useStore.getState().selection.folders).toBe(folder);
+    expect(bridge.sent.at(-1)).toMatchObject({ type: 'DrillDown', path: folder });
+  });
+
+  it('forgets everything it knew inside a folder that has gone', () => {
+    finishScan(['C:\\Games']);
+    useStore.getState().toggleFolder('C:\\Games');
+    useStore.getState().toggleFolder('C:\\Games\\Saves');
+    recycle('C:\\Games');
+
+    expect(Object.keys(useStore.getState().tree)).toEqual(['c:']);
+    expect(Object.keys(useStore.getState().expanded)).toEqual(['c:']);
+  });
+
+  it('does not read a folder the tree never opened', () => {
+    finishScan([file]);
+    bridge.sent.length = 0;
+    recycle(file);
+
+    expect(sentTypes()).not.toContain('DrillDown');
   });
 
   it('asks for the drive root, not the current directory on it', () => {
     finishScan(['C:\\Games']);
-    useStore.getState().drillDown('C:\\');
-    bridge.receive(listing('scan-a', lastDrillRequestId(), 'C:\\'));
     recycle('C:\\Games');
 
     expect(bridge.sent.at(-1)).toMatchObject({ type: 'DrillDown', path: 'C:\\' });

@@ -29,9 +29,9 @@ They diverge in both directions:
 | File with alternate data streams | 4 KB | **8 KB** | the extra streams occupy clusters too |
 
 **Only allocated size can be compared with free space.** Topiary defaults to it,
-labels the headline number, and lets you switch with the *Size on disk / Size*
-toggle. The stat tiles always show the other one alongside, so the difference is
-visible instead of hidden.
+and every list shows *Size on disk* and *Size* in columns next to each other, so
+the difference is visible instead of hidden. Sorting by one of them also makes it
+the basis for the percentages.
 
 ### Alternate data streams
 
@@ -85,11 +85,8 @@ since the scan, or one outside the folder you scanned. Those report **no size at
 all** rather than zero bytes — an empty folder and an unmeasured folder are
 different facts, and showing "0 B" for both would state the wrong one.
 
-Breadcrumb navigation stops at the scan root for the same reason. Everything above
-it is unmeasured by definition, so the path segments above the root are shown but
-not clickable. If a listing outside the scan is reached anyway, the panel says so
-and explains that its folder sizes were never measured while its file sizes, read
-live, are accurate.
+The folder tree starts at the scan root for the same reason. Everything above it is
+unmeasured by definition, so there is no way to navigate there.
 
 ## Which link a hard-linked file is filed under
 
@@ -133,19 +130,19 @@ already counted.
 
 ## Reconciling with Windows
 
-When you scan a whole drive with *Size on disk* selected, the overview's headline
-is the drive's used space as Windows reports it — `total - free`, a figure that
-needs no scan to be true — and the line beneath it says how much of that the scan
-attributed to files. The remainder is a hatched **Not attributed** band in the
-bar, named in the legend. Printing the scan's own sum as the headline invited a
-comparison against a number the app never showed. On the reference machine:
+When you scan a whole drive, the toolbar shows the drive's used space as Windows
+reports it — `total - free`, a figure that needs no scan to be true — and the top
+row of the folder tree starts from the same number. What the scan could not
+attribute to files is a row of its own beneath it, **Not in any file**, so the
+first level adds up to the used space. Printing the scan's own sum instead invited
+a comparison against a number the app never showed. On the reference machine:
 
 ```
 Drive capacity           465.2 GB
 Windows reports free      87.8 GB
 Windows reports used     377.4 GB
 Topiary attributes       356.6 GB   to files
-Not attributed            20.8 GB   (5.5%)
+Not in any file           20.8 GB   (5.5%)
 ```
 
 That 20.8 GB is not an error, and Topiary does not pretend it is zero. It is:

@@ -36,12 +36,18 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(ms / 60000)}m ${Math.floor((ms % 60000) / 1000)}s`;
 }
 
+/** A fraction as "24.3%". Something too small to show is not shown as zero. */
+export function formatShare(share: number): string {
+  if (share > 0 && share < 0.001) return '<0.1%';
+  return `${(share * 100).toFixed(1)}%`;
+}
+
 export function cn(...classes: (string | undefined | null | false)[]): string {
   return classes.filter(Boolean).join(' ');
 }
 
 // ---------------------------------------------------------------------------
-// Storage categories — iPhone-storage-style breakdown derived from extensions.
+// Storage categories — a breakdown derived from extensions.
 // Colors are the validated categorical palette in fixed slot order; "Other"
 // is a neutral, never a hue.
 // ---------------------------------------------------------------------------
@@ -256,15 +262,35 @@ export function parentPath(path: string): string {
   return index > 1 ? trimmed.slice(0, index) : trimmed;
 }
 
-/**
- * True when `path` is the scan root or lies inside it. Used to stop drill-down
- * navigation from wandering out of the scan, where every folder size is unknown.
- */
+/** The folder holding `path`. Unlike `parentPath`, a drive keeps its separator: "C:\\". */
+export function folderAbove(path: string): string {
+  const parent = parentPath(path);
+  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent;
+}
+
+/** One spelling per folder, so "C:\\", "C:" and "c:/" are the same key. */
+export function pathKey(path: string): string {
+  return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+/** True when `path` is `root` or lies inside it. */
 export function isWithin(path: string, root: string): boolean {
-  if (!root) return true;
-  const normalize = (value: string) => value.replace(/[\\/]+$/, '').toLowerCase();
-  const target = normalize(path);
-  const base = normalize(root);
-  if (base.length === 0) return true;
-  return target === base || target.startsWith(base + '\\') || target.startsWith(base + '/');
+  const base = pathKey(root);
+  const target = pathKey(path);
+  return base.length === 0 || target === base || target.startsWith(base + '\\');
+}
+
+/** The clipboard API can be refused without a prompt; the older command cannot. */
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const onCopy = (event: ClipboardEvent) => {
+      event.clipboardData?.setData('text/plain', text);
+      event.preventDefault();
+    };
+    document.addEventListener('copy', onCopy);
+    document.execCommand('copy');
+    document.removeEventListener('copy', onCopy);
+  }
 }

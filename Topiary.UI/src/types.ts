@@ -152,17 +152,18 @@ export interface AppInfo {
   webView2Version: string;
 }
 
-/** One level of the folder tree, for drill-down. */
+/** One loaded level of the folder tree. */
 export interface DirectoryView {
   path: string;
-  parentPath: string | null;
   folders: FolderStat[];
   files: FileStat[];
-  directFileBytes: number;
   truncatedEntries: number;
   error: string | null;
   loading: boolean;
 }
+
+/** The tabs of the main window. */
+export type View = "folders" | "files" | "types" | "suggestions";
 
 /** Result status reported by the host. */
 export type AIInsightStatus = "ok" | "unavailable" | "error" | "consent-required";
@@ -233,7 +234,13 @@ export interface ScanState {
   topFolders: FolderStat[];
   byExtension: ExtStat[];
   largestFiles: FileStat[];
-  explorer: DirectoryView | null;
+  view: View;
+  /** Levels of the folder tree read so far, by `pathKey`. */
+  tree: Record<string, DirectoryView>;
+  /** Folders open in the tree, by `pathKey`. */
+  expanded: Record<string, boolean>;
+  /** The selected path in each list. Kept apart so no action hits a row that is off screen. */
+  selection: { folders: string | null; files: string | null };
   error: string | null;
   elapsedMs: number;
   aiInsights: AIInsight[];

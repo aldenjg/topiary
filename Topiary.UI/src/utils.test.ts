@@ -6,7 +6,10 @@ import {
   formatCount,
   isExactMeasurement,
   isWithin,
+  folderAbove,
+  formatShare,
   parentPath,
+  pathKey,
   sizeOf,
 } from './utils';
 import type { Coverage } from './types';
@@ -152,9 +155,25 @@ describe('paths', () => {
   it('does not climb above a drive root', () => {
     expect(parentPath('C:\\')).toBe('C:');
   });
+
+  it('names the drive root, not the current directory on it, as the folder above', () => {
+    expect(folderAbove('C:\\Windows')).toBe('C:\\');
+    expect(folderAbove('C:\\Users\\you')).toBe('C:\\Users');
+  });
+
+  it('gives every spelling of a folder one key', () => {
+    expect(new Set(['C:\\Users\\', 'c:/users', 'C:\\USERS'].map(pathKey)).size).toBe(1);
+    expect(pathKey('C:\\')).toBe(pathKey('c:'));
+  });
 });
 
 describe('formatting', () => {
+  it('never shows a small share as nothing', () => {
+    expect(formatShare(0.00001)).toBe('<0.1%');
+    expect(formatShare(0)).toBe('0.0%');
+    expect(formatShare(0.2431)).toBe('24.3%');
+  });
+
   it('scales units and keeps whole bytes whole', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(1024)).toBe('1.0 KB');
